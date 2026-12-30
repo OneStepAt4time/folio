@@ -1,4 +1,5 @@
 import { MAX_CHAPTERS, MAX_XML_NODES } from './epub-limits'
+import { rasterize } from './epub-vector'
 import {
   BookError, LimitError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
   type Archive, type XmlNode,
@@ -185,7 +186,9 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
 const omit = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'noscript',
   'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc',
   'map', 'area', 'dialog', 'math', 'annotation', 'metadata', 'defs', 'symbol', 'foreignobject', 'foreign'])
-const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
+const vectorMime = 'image/svg+xml'
+const maxInlineVectors = 512
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', vectorMime])
 
 function language(tag?: string) {
   if (!tag || tag.length > 64) return
@@ -267,9 +270,18 @@ function webAddress(href?: string) {
   }
 }
 
+function vectorTitle(node: XmlNode) {
+  for (const tag of ['title', 'desc']) {
+    const child = node.children.find(item => typeof item !== 'string' && item.tag === tag)
+    if (child && typeof child !== 'string') return label(child)
+  }
+  return ''
+}
+
 // Retain only validated semantics. Details are always expanded, so hidden
 // descendants cannot be indexed without being readable on the page.
-function content(node: XmlNode, path: string, localImage: (key: string) => boolean, graphic = false): XmlNode {
+function content(node: XmlNode, path: string, localImage: (key: string) => boolean,
+  vectors: Map<XmlNode, string>, graphic = false): XmlNode {
   const source = node.attrs
   const attrs: Record<string, string> = {}
   const children: XmlNode['children'] = []
@@ -279,6 +291,14 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
   if (source.title) attrs.title = source.title.slice(0, 512)
   const id = source.id ?? source['xml:id'] ?? (tag === 'a' ? source.name : undefined)
   if (id && id.length <= 2048) attrs.id = id
+  const drawing = vectors.get(node)
+  // Raster-only SVG wrappers keep their existing local image path. Inline
+  // shapes use an opaque key. The main thread receives no vector markup.
+  if (drawing && !first(node, 'image')) {
+    attrs.image = drawing
+    attrs.alt = source['aria-label']?.slice(0, 512) || vectorTitle(node)
+    return { tag: 'img', attrs, children }
+  }
   if (tag === 'th' || tag === 'td') {
     for (const name of ['colspan', 'rowspan']) {
       const value = source[name]
@@ -314,7 +334,7 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
       if (!inSvg) children.push(child)
     } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
       if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
-      children.push(content(child, path, localImage, inSvg))
+      children.push(content(child, path, localImage, vectors, inSvg))
     }
   }
   return { tag, attrs, children }
@@ -375,8 +395,14 @@ interface SpineItem {
 }
 
 /** Downsample large artwork before the main thread and shelf see it. */
-async function picture(archive: Archive, path: string, mime: string, maxSide: number) {
-  const source = await archive.image(path, mime)
+async function picture(archive: Archive, path: string, mime: string, maxSide: number, inline?: XmlNode) {
+  let vector = inline
+  if (!vector && mime === vectorMime) {
+    const doc = await archive.document(path, 'vector')
+    vector = doc.children.find(child => typeof child !== 'string')
+    if (!vector || vector.tag !== 'svg') return null
+  }
+  const source = vector ? await rasterize(vector, maxSide) : await archive.image(path, mime)
   if (!source) return null
   const { blob, width, height } = source
   const scale = maxSide / Math.max(width, height)
@@ -428,7 +454,7 @@ async function publication(archive: Archive) {
   let missing = 0
   let legacyCompatible = true
   const localImage = (key: string) => {
-    if (archive.hasImage(key) && imageMime.has(key)) return true
+    if (archive.hasImage(key, imageMime.get(key) === vectorMime) && imageMime.has(key)) return true
     warnings.add('Some illustrations are unavailable.')
     return false
   }
@@ -436,13 +462,39 @@ async function publication(archive: Archive) {
   // XHTML files are the random-access unit in an EPUB. Keep a split document
   // only until another file is requested, even during a book-wide search.
   let previous: { path: string; parts: DocumentParts } | undefined
-  async function load(item: SpineItem) {
+  let inline: { path: string; drawings: XmlNode[] } | undefined
+  function collectVectors(body: XmlNode) {
+    const drawings: XmlNode[] = []
+    for (const vector of elements(body, 'svg')) {
+      if (drawings.length >= maxInlineVectors) {
+        warnings.add('Some illustrations are unavailable.')
+        break
+      }
+      drawings.push(vector)
+    }
+    return drawings
+  }
+  async function load(item: SpineItem): Promise<DocumentParts> {
     if (previous?.path === item.path) return previous.parts
     previous = undefined
+    inline = undefined
+    if (imageMime.get(item.path) === vectorMime) {
+      const doc = await archive.document(item.path, 'vector')
+      const vector = doc.children.find(child => typeof child !== 'string')
+      if (!vector || vector.tag !== 'svg') invalid()
+      const attrs = { ...defaults }
+      languageAttributes(vector.attrs, attrs)
+      const title = vectorTitle(vector)
+      const image = { tag: 'img', attrs: { image: item.path, alt: title }, children: [] }
+      return [{ body: { tag: 'body', attrs, children: [image] }, title }]
+    }
     const doc = await archive.document(item.path)
     const raw = first(doc, 'body') ?? invalid()
     if (raw.attrs.hidden !== undefined || raw.attrs['aria-hidden'] === 'true') invalid()
-    const body = content(raw, item.path, localImage)
+    const drawings = collectVectors(raw)
+    if (drawings.length) inline = { path: item.path, drawings }
+    const keys = new Map(drawings.map((node, i) => [node, `inline:${i}:${item.path}`]))
+    const body = content(raw, item.path, localImage, keys)
     const inherited = { ...defaults }
     languageAttributes(first(doc, 'html')?.attrs ?? {}, inherited)
     body.attrs = { ...inherited, ...body.attrs }
@@ -463,7 +515,8 @@ async function publication(archive: Archive) {
   for (const { attrs } of elements(spine, 'itemref')) {
     const path = items.get(attrs.idref ?? '')
     if (path && path === nav) continue
-    if (!path || !docs.has(path) || !archive.has(path)) {
+    const vector = path && imageMime.get(path) === vectorMime
+    if (!path || (!docs.has(path) && !vector) || !archive.has(path) || (vector && !localImage(path))) {
       missing++
       legacyCompatible = false
       continue
@@ -473,9 +526,9 @@ async function publication(archive: Archive) {
       legacyCompatible = false
       continue
     }
-    if (seen.has(path)) legacyCompatible = false
+    if (seen.has(path) || vector) legacyCompatible = false
     seen.add(path)
-    const item = { path, start: chapters.length, titles: titles.get(path) }
+    const item = { path, start: chapters.length, titles: vector ? undefined : titles.get(path) }
     let names = Array.from(item.titles?.values() ?? [])
     if (names.length > 1) legacyCompatible = false
     // Inspect only the opening page to recognize an image-only cover or
@@ -566,6 +619,20 @@ async function publication(archive: Archive) {
   }
 
   async function image(path: string) {
+    // At most one chapter's inline diagrams are retained. Reread from
+    // the archive if an older cached fragment comes back into view.
+    const match = /^inline:(\d{1,6}):(.+)$/u.exec(path)
+    const sourcePath = match?.[2]
+    if (sourcePath && docs.has(sourcePath) && Number(match[1]) < maxInlineVectors) {
+      if (inline?.path !== sourcePath) {
+        const doc = await archive.document(sourcePath)
+        const raw = first(doc, 'body') ?? invalid()
+        inline = { path: sourcePath, drawings: collectVectors(raw) }
+      }
+      const drawing = inline.drawings[Number(match[1])]
+      if (!drawing) invalid()
+      return picture(archive, sourcePath, vectorMime, 1920, drawing)
+    }
     const mime = imageMime.get(path)
     if (!mime) invalid()
     return picture(archive, path, mime, 1920)
