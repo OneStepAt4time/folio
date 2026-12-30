@@ -9,7 +9,8 @@ import { watchImages } from './images'
 import { initLibrary } from './library'
 import { initNavigation } from './navigation'
 import { renderBookmarks, renderContents, selectChapter, showContents } from './sidebar'
-import { Pagination, searchable } from './pagination'
+import { Pagination } from './pagination'
+import { bookmarkExcerpt } from './text-index'
 import { initSearch } from './search'
 import { readingState, remember, sampleId, type ReadingPosition } from './storage'
 import { el, initAppearance, initControls, initPanel, label, notify, setCover } from './ui'
@@ -56,8 +57,7 @@ function renderMarks() {
 function toggleMark(mark: ReadingPosition | undefined) {
   if (mark) state.marks = state.marks.filter(item => item !== mark)
   else {
-    const text = source ? searchable(source) : ''
-    const excerpt = text.slice(state.location.offset, state.location.offset + 80).trim()
+    const excerpt = source ? bookmarkExcerpt(source, state.location.offset) : ''
     state.marks.push({ ...state.location, excerpt: excerpt || 'Illustration' })
     state.marks.sort((a, b) => a.chapter - b.chapter || a.offset - b.offset)
   }

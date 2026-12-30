@@ -19,18 +19,6 @@ function runsOf(root: Node) {
   return runs
 }
 
-// Only immutable source fragments are indexed. Their text can be collected
-// with the book, and both search and bookmarks use the same offsets.
-const chapterText = new WeakMap<DocumentFragment, string>()
-
-export function searchable(chapter: DocumentFragment): string {
-  const cached = chapterText.get(chapter)
-  if (cached !== undefined) return cached
-  const text = runsOf(chapter).map(({ node }) => node.nodeValue ?? ' ').join('')
-  chapterText.set(chapter, text)
-  return text
-}
-
 /** Maps zero-based CSS columns to offsets in the currently mounted chapter. */
 export class Pagination {
   private runs: Run[] = []
