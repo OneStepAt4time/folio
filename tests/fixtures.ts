@@ -40,7 +40,7 @@ export const png = Buffer.from(
 )
 
 /** Both the manifest and ZIP list B before A. Only the spine gives the reading order. */
-export async function makeEpub(version: 2 | 3, { includeExtras = false } = {}) {
+export async function makeEpub(version: 2 | 3, { includeExtras = false, firstBody = '' } = {}) {
   const zip = new ZipWriter(new Uint8ArrayWriter(), {
     useWebWorkers: false,
     extendedTimestamp: false,
@@ -84,7 +84,7 @@ export async function makeEpub(version: 2 | 3, { includeExtras = false } = {}) {
     <a href="https://example.invalid/">Online journal</a>` : ''
   await add('Book/Text/a.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml">
     <head><title>I</title></head>
-    <body>
+    <body>${firstBody}
       <p>The ship left Québec at dawn.</p>
       <p><a href="b.xhtml#shore">Go ashore</a></p>
       <p><img src="../Images/map.png" alt="Harbor map"/>${extras}</p>
