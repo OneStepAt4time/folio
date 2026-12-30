@@ -1,5 +1,6 @@
 import './style.css'
 import './panels.css'
+import { initAbout } from './about'
 import type { Book } from './epub'
 import { SessionError } from './epub-session'
 import { example } from './example'
@@ -206,3 +207,4 @@ article.addEventListener('focusin', event => {
 
 new ResizeObserver(reflow).observe(viewport)
 document.fonts.addEventListener('loadingdone', reflow)
+initAbout()

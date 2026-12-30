@@ -1,20 +1,6 @@
-import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
-
-// Hash the final script bytes, after Vite has inlined the worker and assets.
-// Browsers normalize CRLF to LF when parsing HTML, including script text.
-function policyFor(html) {
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
-  if (!scripts.length || scripts.some(([, attrs, code]) => /\bsrc\s*=/i.test(attrs) || !code.trim())) {
-    throw new Error('Expected only inline scripts in the built reader.')
-  }
-  const hashes = scripts.map(([, , code]) => "'sha256-" + createHash('sha256').update(code).digest('base64') + "'")
-  return [
-    "default-src 'none'", "base-uri 'none'", "form-action 'none'",
-    "script-src " + hashes.join(' '), "style-src 'unsafe-inline'",
-    'img-src data: blob:', 'font-src data:', 'worker-src blob:',
-  ].join('; ')
-}
+import { seal } from './distribution.mjs'
+import metadata from '../package.json' with { type: 'json' }
 
 async function credits() {
   const sources = {
@@ -33,16 +19,9 @@ async function credits() {
     if (!notice) throw new Error(`Missing notice for ${name}.`)
     return name + '\n' + notice
   }))
-  return notices.join('\n\n').replaceAll('\r\n', '\n').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  return notices.join('\n\n').replaceAll('\r\n', '\n')
 }
 
 const path = 'dist/index.html'
-const html = (await readFile(path, 'utf8')).replaceAll('\r\n', '\n')
-if (!html.includes('<head>') || !html.includes('</body>') || html.includes('Content-Security-Policy')) {
-  throw new Error('Expected fresh Vite output. Run npm run build to regenerate the reader.')
-}
-const policy = policyFor(html)
-const notices = await credits()
-await writeFile(path, html
-  .replace('<head>', () => `<head>\n<meta http-equiv="Content-Security-Policy" content="${policy}">`)
-  .replace('</body>', () => `<pre id="credits" hidden>${notices}</pre>\n</body>`))
+const html = await readFile(path, 'utf8')
+await writeFile(path, seal(html, await credits(), metadata.version))

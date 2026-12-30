@@ -91,7 +91,7 @@
         <button data-theme="night">Dark</button>
       </div>
     </fieldset>
-    <button id="reset">Reset settings</button>
+    <div class="row"><button id="reset">Reset settings</button><button id="about-button">About Folio</button></div>
   </section>
 
   <dialog id="find" aria-labelledby="find-label">
@@ -115,6 +115,15 @@
   </dialog>
   <div id="notice" role="status"></div>
   <div id="drop" hidden>Drop an EPUB here</div>
+  <dialog id="about" aria-labelledby="about-title">
+    <div class="row"><h2 id="about-title">About Folio</h2>
+      <button data-close aria-label="Close About" data-icon="X"></button></div>
+    <p id="build">Development build</p>
+    <p>Read offline. Your library stays in this browser.</p>
+    <h3 id="licenses-title">Credits and licenses</h3>
+    <pre id="credits" tabindex="0" aria-labelledby="licenses-title">Build the standalone reader to see the license notices.</pre>
+  </dialog>
+  <p id="startup-error" role="alert">Folio could not start. Reload this page in a current browser or download a fresh copy of the HTML file. Keep your original EPUBs.</p>
   <noscript>Enable JavaScript in your browser to read books with Folio.</noscript>
 </body>
 </html>
