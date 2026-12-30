@@ -7,11 +7,11 @@ import sampleCover from './cover.webp'
 import { watchImages } from './images'
 import { initLibrary } from './library'
 import { initNavigation } from './navigation'
-import { renderBookmarks, renderContents, selectChapter, showContents } from './sidebar'
+import { initTabs, renderBookmarks, renderContents, selectChapter } from './sidebar'
 import { Pagination, searchable } from './pagination'
 import { initSearch } from './search'
 import { readingState, remember, sampleId, type ReadingPosition } from './storage'
-import { el, initAppearance, initControls, initPanel, label, notify, setCover } from './ui'
+import { el, initAppearance, initControls, initPanel, notify, setCover } from './ui'
 
 const reader = el('reader')
 const viewport = el('viewport')
@@ -39,13 +39,12 @@ function save() {
 }
 
 function currentMark() {
-  return state.marks.find(mark => mark.chapter === state.location.chapter && pages.pageAt(mark.offset) === pages.page)
+  return state.marks.find(mark => mark.chapter === state.location.chapter && mark.offset === state.location.offset)
 }
 
 function bookmarkStatus() {
   const saved = Boolean(currentMark())
   el('bookmark').ariaPressed = String(saved)
-  label(el('bookmark'), saved ? 'Remove bookmark' : 'Add bookmark')
 }
 
 function renderMarks() {
@@ -193,11 +192,7 @@ const resetSearch = initSearch(() => book, (chapter, offset, length) => {
 })
 initLibrary(sample, display)
 initNavigation(turn, turnTo)
-el('index').onclick = () => showContents(true)
-el('saved').onclick = () => {
-  showContents(false)
-  renderMarks()
-}
+initTabs(renderMarks)
 el('bookmark').onclick = () => toggleMark(currentMark())
 article.onclick = event => {
   const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[data-chapter]')

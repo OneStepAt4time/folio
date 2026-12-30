@@ -134,12 +134,21 @@ export function initPanel() {
     document.body.classList.toggle('collapsed', !narrow.matches && collapsed)
   }
   function move() {
-    if (narrow.matches) drawer.append(aside)
-    else {
+    const active = document.activeElement
+    const focused = active instanceof HTMLElement && aside.contains(active) ? active : null
+    if (narrow.matches) {
+      drawer.append(aside)
+      if (focused && !drawer.open) drawer.showModal()
+    } else {
+      if (drawer.open) collapsed = false
       drawer.close()
       el('reader').before(aside)
     }
     update()
+    if (focused) {
+      if (focused === el('close-drawer') && !narrow.matches) panel.focus()
+      else focused.focus()
+    }
   }
   panel.onclick = () => {
     if (narrow.matches) drawer.showModal()

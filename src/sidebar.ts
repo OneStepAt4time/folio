@@ -9,9 +9,36 @@ const marks = el('marks')
 export function showContents(visible: boolean) {
   chapters.hidden = !visible
   marks.hidden = visible
-  el('index').ariaPressed = String(visible)
-  el('saved').ariaPressed = String(!visible)
+  el('index').ariaSelected = String(visible)
+  el('saved').ariaSelected = String(!visible)
+  el('index').tabIndex = visible ? 0 : -1
+  el('saved').tabIndex = visible ? -1 : 0
   if (visible) chapters.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+}
+
+export function initTabs(renderMarks: () => void) {
+  const contents = el('index')
+  const bookmarks = el('saved')
+  contents.onclick = () => showContents(true)
+  bookmarks.onclick = () => {
+    showContents(false)
+    renderMarks()
+  }
+  for (const tab of [contents, bookmarks]) {
+    tab.onkeydown = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      let target: HTMLElement
+      switch (event.key) {
+        case 'Home': target = contents; break
+        case 'End': target = bookmarks; break
+        case 'ArrowLeft': case 'ArrowRight': target = tab === contents ? bookmarks : contents; break
+        default: return
+      }
+      event.preventDefault()
+      target.focus()
+      target.click()
+    }
+  }
 }
 
 export function renderContents(book: Book, open: (chapter: number) => void) {
@@ -21,6 +48,7 @@ export function renderContents(book: Book, open: (chapter: number) => void) {
     const button = document.createElement('button')
     button.title = chapter.title
     button.append(textElement('span', String(index + 1).padStart(2, '0')), textElement('span', chapter.title))
+    button.lastElementChild?.setAttribute('dir', 'auto')
     button.onclick = () => open(index)
     chapters.append(button)
   }
@@ -61,6 +89,7 @@ export function renderBookmarks(
     return
   }
 
+  marks.append(textElement('p', 'Bookmarks save exact passages. You can keep several on one page.'))
   for (const [i, mark] of bookmarks.entries()) {
     const chapter = book.chapters[mark.chapter]
     if (!chapter) continue
@@ -71,7 +100,7 @@ export function renderBookmarks(
     button.onclick = () => jump(mark)
     row.append(button, removeButton(`Remove bookmark ${i + 1}`, () => {
       remove(mark)
-      const next = marks.children[Math.min(i, marks.children.length - 1)]?.querySelector('button')
+      const next = marks.children[Math.min(i + 1, marks.children.length - 1)]?.querySelector('button')
       const target = next ?? el('saved')
       target.focus()
     }))

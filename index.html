@@ -24,8 +24,8 @@
     <div class="tools">
       <button id="library" aria-label="Library" data-icon="LibraryBig"><span>Library</span></button>
       <button id="search" aria-label="Search book" data-icon="Search"></button>
-      <button id="appearance" aria-label="Reading settings" popovertarget="settings">Aa</button>
-      <button id="bookmark" aria-label="Add bookmark" aria-pressed="false" data-icon="Bookmark"></button>
+      <button id="appearance" aria-label="Aa — Reading settings" popovertarget="settings">Aa</button>
+      <button id="bookmark" aria-label="Bookmark this position" aria-describedby="mark-help" aria-pressed="false" data-icon="Bookmark"></button>
       <button id="expand" aria-label="Enter full screen" data-icon="Maximize"></button>
       <span class="divider"></span>
       <button id="open" class="primary" data-icon="Plus" aria-label="Open EPUB"><span>Open EPUB</span></button>
@@ -39,14 +39,15 @@
       <div><h1 id="book-title"></h1><p id="author"></p></div>
       <button id="close-drawer" aria-label="Close sidebar" data-icon="X"></button>
     </section>
-    <div class="tabs">
-      <button id="index" aria-pressed="true" data-icon="List">Contents</button>
-      <button id="saved" aria-pressed="false" data-icon="Bookmark">Bookmarks</button>
+    <div class="tabs" role="tablist" aria-label="Book sections">
+      <button id="index" role="tab" aria-selected="true" aria-controls="chapters" data-icon="List">Contents</button>
+      <button id="saved" role="tab" aria-selected="false" aria-controls="marks" tabindex="-1" data-icon="Bookmark">Bookmarks</button>
     </div>
-    <nav id="chapters" aria-label="Table of contents"></nav>
-    <section id="marks" aria-label="Bookmarks" hidden></section>
+    <section id="chapters" role="tabpanel" aria-labelledby="index"></section>
+    <section id="marks" role="tabpanel" aria-labelledby="saved" tabindex="0" hidden></section>
   </aside>
 
+  <p id="mark-help" hidden>Save or remove the exact passage. Other bookmarks on this page stay in place.</p>
   <main id="reader" tabindex="-1" aria-label="Reader" aria-describedby="mode-help">
     <div id="stage">
       <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft"></button>
