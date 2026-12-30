@@ -47,7 +47,7 @@
     <section id="marks" aria-label="Bookmarks" hidden></section>
   </aside>
 
-  <main id="reader" tabindex="-1" aria-label="Reader">
+  <main id="reader" tabindex="-1" aria-label="Reader" aria-describedby="mode-help">
     <div id="stage">
       <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft"></button>
       <div id="viewport"><article id="content"></article></div>
@@ -64,6 +64,14 @@
 
   <section id="settings" popover aria-label="Reading settings">
     <div class="row"><h2>Reading settings</h2><button aria-label="Close settings" data-icon="X" popovertarget="settings" popovertargetaction="hide"></button></div>
+    <div class="row">
+      <label for="layout">Reading mode</label>
+      <select id="layout" aria-describedby="mode-help">
+        <option value="pages">Pages</option>
+        <option value="scroll">Continuous</option>
+      </select>
+    </div>
+    <p id="mode-help">Pages divide the chapter visually. For screen readers, choose Continuous in reading settings.</p>
     <div class="row">
       <label for="font">Font</label>
       <select id="font">

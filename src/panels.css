@@ -21,7 +21,7 @@ dialog:not(#drawer)[open], #settings:popover-open {
 }
 dialog::backdrop { background: rgb(26 21 15 / 30%) }
 dialog h2, #settings h2 { font-size: 1.25rem; letter-spacing: -0.035em }
-dialog p, #matches { font-size: var(--small); color: var(--subtle) }
+dialog p, #mode-help, #matches { font-size: var(--small); color: var(--subtle) }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem }
 .row > button:last-child:not(.primary) { margin-inline-end: -0.5rem }
 #drawer {
@@ -42,7 +42,9 @@ dialog p, #matches { font-size: var(--small); color: var(--subtle) }
   margin: 0;
   width: min(20rem, 100% - 1rem);
   max-height: calc(98dvh - var(--bar));
+  overflow: auto;
 }
+#settings > * { flex-shrink: 0 }
 #settings .row:has(label), #settings fieldset, #settings .row:has(.stepper) { font-weight: 550; font-size: var(--small) }
 select, .stepper, #query {
   background: var(--panel);

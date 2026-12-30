@@ -22,7 +22,7 @@ export interface Entry {
 // existing keys intact when replacing the bundled novel.
 export const sampleId = 'verne-en-towle'
 export const fontSize = { min: 15, max: 32 } as const
-export const defaults = { theme: 'paper', font: 'serif', size: 21, leading: '1.65' }
+export const defaults = { layout: 'pages', theme: 'paper', font: 'serif', size: 21, leading: '1.65' }
 const prefix = 'folio.v1.'
 
 /** Storage can be blocked or full. Callers decide what the reader can still do. */
@@ -61,7 +61,8 @@ export function preferences() {
     && 'size' in saved && typeof saved.size === 'number' && Number.isInteger(saved.size)
     && saved.size >= fontSize.min && saved.size <= fontSize.max
     && 'leading' in saved && typeof saved.leading === 'string' && ['1.4', '1.65', '1.95'].includes(saved.leading)) {
-    return { theme: saved.theme, font: saved.font, leading: saved.leading, size: saved.size }
+    const layout = 'layout' in saved && saved.layout === 'scroll' ? 'scroll' : 'pages'
+    return { layout, theme: saved.theme, font: saved.font, leading: saved.leading, size: saved.size }
   }
   return { ...defaults }
 }

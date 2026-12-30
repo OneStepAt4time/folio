@@ -69,14 +69,19 @@ function updatePage() {
   const chapter = state.location.chapter
   prev.disabled = chapter === 0 && pages.page === 0
   next.disabled = chapter === book.chapters.length - 1 && pages.page === pages.count - 1
-  progress.max = String(pages.count)
-  progress.value = String(pages.page + 1)
+  const min = pages.continuous ? 0 : 1
+  progress.min = String(min)
+  progress.max = String(pages.count - 1 + min)
+  progress.value = String(pages.page + min)
+  progress.ariaLabel = pages.continuous ? 'Position in chapter' : 'Page in chapter'
   progress.disabled = pages.count === 1
   const ratio = pages.count === 1 ? 1 : pages.page / (pages.count - 1)
   progress.style.setProperty('--progress', `${ratio * 100}%`)
   el('chapter-count').textContent = `Chapter ${chapter + 1} of ${book.chapters.length}`
-  const position = `Page ${pages.page + 1} of ${pages.count}`
-  el('page-count').textContent = position
+  const position = pages.continuous ? `${Math.round(ratio * 100)}% of chapter` : `Page ${pages.page + 1} of ${pages.count}`
+  const counter = el('page-count')
+  counter.ariaLive = pages.continuous ? 'off' : 'polite'
+  if (counter.textContent !== position) counter.textContent = position
   progress.setAttribute('aria-valuetext', position)
   bookmarkStatus()
 }
@@ -154,8 +159,9 @@ function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: str
 }
 
 function turn(step: -1 | 1) {
-  const target = pages.page + step
-  if (target >= 0 && target < pages.count) turnTo(target)
+  const distance = pages.continuous ? Math.max(1, Math.floor(viewport.clientHeight * 0.9)) : 1
+  const target = Math.min(pages.count - 1, Math.max(0, pages.page + step * distance))
+  if (target !== pages.page) turnTo(target)
   else openChapter(state.location.chapter + step, step > 0 ? 0 : 'end')
 }
 
@@ -201,7 +207,15 @@ article.onclick = event => {
   }
 }
 article.addEventListener('focusin', event => {
-  if (event.target instanceof HTMLAnchorElement) turnTo(pages.containing(event.target))
+  if (event.target instanceof HTMLAnchorElement || event.target instanceof HTMLButtonElement) {
+    if (pages.continuous) event.target.scrollIntoView({ block: 'nearest' })
+    else turnTo(pages.containing(event.target))
+  }
+})
+
+viewport.addEventListener('scroll', () => {
+  const page = pages.externalPosition()
+  if (page !== undefined) turnTo(page)
 })
 
 new ResizeObserver(reflow).observe(viewport)

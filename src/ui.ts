@@ -91,11 +91,14 @@ export function initAppearance(reflow: () => void) {
   const themes = document.querySelectorAll<HTMLButtonElement>('.themes button')
   const smaller = el('smaller', HTMLButtonElement)
   const larger = el('larger', HTMLButtonElement)
+  const layout = el('layout', HTMLSelectElement)
   const font = el('font', HTMLSelectElement)
   const leading = el('leading', HTMLSelectElement)
   function apply(save = true) {
     document.documentElement.dataset.theme = prefs.theme
     const reader = el('reader')
+    reader.dataset.layout = prefs.layout
+    layout.value = prefs.layout
     reader.dataset.font = prefs.font
     reader.style.setProperty('--reading-size', `${prefs.size / 16}rem`)
     reader.style.setProperty('--leading', prefs.leading)
@@ -111,6 +114,7 @@ export function initAppearance(reflow: () => void) {
   for (const button of themes) button.onclick = () => { prefs.theme = button.dataset.theme ?? 'paper'; apply() }
   smaller.onclick = () => { prefs.size--; apply() }
   larger.onclick = () => { prefs.size++; apply() }
+  layout.onchange = () => { prefs.layout = layout.value; apply() }
   font.onchange = () => { prefs.font = font.value; apply() }
   leading.onchange = () => { prefs.leading = leading.value; apply() }
   el('reset').onclick = () => { prefs = { ...defaults }; apply() }
