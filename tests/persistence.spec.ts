@@ -228,3 +228,38 @@ test('a legacy offset within the file limit is checked against the actual chapte
   await page.locator('#saved').click()
   await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
 })
+test('reload behind a busy database preserves an in-flight turn and a queued bookmark', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  const blocker = await other.evaluateHandle(() => new Promise<() => void>((resolve, reject) => {
+    const request = indexedDB.open('folio')
+    request.onerror = () => reject(new Error('Cannot open database'))
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('reading', 'readwrite')
+      const until = performance.now() + 10_000
+      let active = true
+      function hold() {
+        if (active && performance.now() < until) tx.objectStore('reading').count().onsuccess = hold
+      }
+      tx.oncomplete = () => db.close()
+      tx.objectStore('reading').count().onsuccess = () => {
+        hold()
+        resolve(() => { active = false })
+      }
+    }
+  }))
+  try {
+    await page.locator('#next').click()
+    await page.locator('#bookmark').click()
+    await expect(page.locator('#progress')).toHaveValue('2')
+    await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+    await page.reload()
+  } finally { await blocker.evaluate(release => release()) }
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+})
