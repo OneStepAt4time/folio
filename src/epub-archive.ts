@@ -1,7 +1,9 @@
 import { BlobReader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
 import { imageDimensionsFromData } from 'image-dimensions'
 import { SaxesParser } from 'saxes'
-import { MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_WORK, MAX_XML_ATTRIBUTES, MAX_RECORDS, MiB, type XmlRole } from './epub-limits'
+import {
+  MAX_IMAGE_BYTES, MAX_SVG_BYTES, MAX_XML_DEPTH, MAX_XML_WORK, MAX_XML_ATTRIBUTES, MAX_RECORDS, MiB, type XmlRole,
+} from './epub-limits'
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const INVALID_EPUB = 'Invalid EPUB. Choose another file.'
@@ -227,9 +229,9 @@ export class Archive {
     return this.files.has(path)
   }
 
-  hasImage(path: string) {
+  hasImage(path: string, vector = false) {
     const file = this.files.get(path)
-    return !!file && !file.encrypted && file.uncompressedSize <= MAX_IMAGE_BYTES
+    return !!file && !file.encrypted && file.uncompressedSize <= (vector ? MAX_SVG_BYTES : MAX_IMAGE_BYTES)
   }
 
   /** A recompression-independent candidate key, never proof of equality.
@@ -278,7 +280,7 @@ export class Archive {
   async document(path: string, role: XmlRole = 'chapter') {
     // XML also has independent node, attribute, record and depth budgets.
     // Repetitive markup can compress much better than already encoded images.
-    const bytes = await this.read(path, 4 * MiB, 2048)
+    const bytes = await this.read(path, role === 'vector' ? MAX_SVG_BYTES : 4 * MiB, 2048)
     return xml(bytes, role)
   }
 
