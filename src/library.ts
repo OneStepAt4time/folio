@@ -1,4 +1,6 @@
 import './library.css'
+import { initBackup } from './backup'
+import { storageUsage } from './usage'
 import { parseEpub, type Book } from './epub'
 import sampleCover from './cover.webp'
 import {
@@ -17,6 +19,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   const drop = el('drop')
   const progress = el('import-progress')
   const panel = el('import')
+  const temporary = new Map<string, Entry>()
   let current = sampleId
   let opening: AbortController | undefined
   let target: string | undefined
@@ -35,6 +38,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   }
 
   watchState(refresh, id => {
+    temporary.delete(id)
     if (target === id) stop()
     if (current === id) {
       show(sampleId, sample)
@@ -78,6 +82,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       if (stored) return
       // The book remains usable while one bounded chunk at a time is saved.
       const entry: Entry = { id, title: book.title, author: book.author, fingerprint: book.fingerprint }
+      temporary.set(id, entry)
       progress.textContent = 'Saving book…'
       try {
         await putBook(entry, source, epoch, signal, percent => {
@@ -85,6 +90,8 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
         }, book.cover)
         signal.throwIfAborted()
         activate(id)
+        temporary.delete(id)
+        void storageUsage(true)
         if (shelf.open) renderShelf()
       } catch (error) {
         if (error instanceof Removed) {
@@ -166,7 +173,8 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     label.append(textElement('strong', entry.title), textElement('span', entry.author))
     if (entry.id === current) button.setAttribute('aria-current', 'true')
     button.append(cover, label)
-    button.onclick = () => open(entry.id)
+    if (entry.detached) label.append(textElement('span', 'Reopen original EPUB'))
+    button.onclick = () => entry.detached ? file.click() : open(entry.id)
     row.append(button)
     if (entry.id !== sampleId) {
       row.append(removeButton(`Remove ${entry.title}`, () => confirmDelete(entry)))
@@ -192,6 +200,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   }
   el('library').onclick = () => {
     shelf.showModal()
+    void storageUsage(false)
     renderShelf()
   }
   shelf.onclose = () => {
@@ -223,6 +232,11 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   }
 
 
+  initBackup(temporary, () => {
+    renderShelf()
+    if (current === sampleId) show(sampleId, sample)
+    else open(current)
+  })
   // Do not overwrite a saved current book while displaying the sample at startup.
   const loading = new AbortController()
   opening = loading

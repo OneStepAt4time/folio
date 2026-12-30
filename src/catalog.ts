@@ -6,6 +6,7 @@ export interface Entry {
   title: string
   author: string
   fingerprint?: string
+  detached?: boolean
   added?: number
   opened?: number
 }
@@ -67,7 +68,7 @@ export async function putBook(entry: Entry, file: File, epoch: number, signal: A
           throw new DOMException('Already saved', 'ConstraintError')
         }
         const now = Date.now()
-        q.store('books').add({ ...entry, opened: now, added: now }, id)
+        q.store('books').put({ ...entry, opened: now, added: now }, id)
         if (cover) q.store('covers').put(cover, id)
         files.put({ batch, size: file.size }, id)
         q.store('settings').put(id, 'current')
@@ -148,6 +149,7 @@ export function isEntry(key: unknown, value: unknown): value is Entry {
     && (!('fingerprint' in value) || isFileId(value.fingerprint))
     && 'title' in value && typeof value.title === 'string'
     && 'author' in value && typeof value.author === 'string'
+    && (!('detached' in value) || typeof value.detached === 'boolean')
     && (!('opened' in value) || typeof value.opened === 'number')
     && (!('added' in value) || typeof value.added === 'number')
 }
@@ -214,6 +216,9 @@ export async function identify(file: File, book: { title: string; author: string
     const candidate = entry.fingerprint ? entry.fingerprint === book.fingerprint
       : entry.title === book.title && entry.author === book.author
     if (!candidate) continue
+    if (entry.detached && entry.fingerprint === book.fingerprint && entry.title === book.title && entry.author === book.author) {
+      return { id: entry.id, stored: false }
+    }
     const saved = await getFile(entry.id).catch(() => undefined)
     if (saved && await sameFile(file, saved, signal)) return { id: entry.id, stored: true }
   }

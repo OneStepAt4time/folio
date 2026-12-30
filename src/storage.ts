@@ -300,3 +300,18 @@ export function validateChapter(id: string, chapter: number, length: number, off
   persistLocation(id, { chapter, offset: 0 })
   return 0
 }
+/** Overlay only pending session changes. A clean, inactive tab must not
+ * overwrite another tab's more recent position in an exported backup. */
+export function pendingStates() {
+  const states = new Map<string, ReadingState>()
+  for (const [id, session] of sessions) {
+    if (!session.stored || session.location || session.edits.size || session.writing) states.set(id, session.state)
+  }
+  return states
+}
+
+export function restored(id: string, value: ReadingState) {
+  const session = sessions.get(id)
+  if (session) Object.assign(session.state, clean(value, session.count))
+  channel?.postMessage({ id })
+}

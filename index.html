@@ -104,7 +104,18 @@
   <dialog id="shelf" aria-labelledby="library-title">
     <div class="row"><h2 id="library-title">Library</h2>
       <button data-close aria-label="Close library" data-icon="X"></button></div>
-    <p>Your books stay in this browser. Drag an EPUB into the window to add it to your library.</p>
+    <details id="backup">
+      <summary>Storage and backup</summary>
+      <p id="storage-usage"></p>
+      <p>Your books stay in this browser. JSON backups include reading progress, bookmarks, settings and titles. Keep the original EPUBs separately.</p>
+      <div class="backup-actions">
+        <button id="backup-download">Export backup</button>
+        <button id="backup-choose">Import backup</button>
+        <input type="file" id="backup-file" hidden accept=".json,application/json">
+      </div>
+      <p id="backup-result" role="status"></p>
+      <button id="backup-confirm" class="primary" hidden>Merge backup</button>
+    </details>
     <p id="shelf-warning" role="status"></p>
     <div id="books" class="scroll-list"></div>
     <button class="primary" id="add" data-icon="Plus">Open EPUB</button>
