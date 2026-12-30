@@ -116,11 +116,27 @@ test.describe('touch controls', () => {
     await page.goto('./index.html')
     for (const size of [{ width: 320, height: 360 }, { width: 740, height: 320 }]) {
       await page.setViewportSize(size)
+      if (size.width > size.height) {
+        // Simulate landscape side notches and a bottom gesture area.
+        await page.evaluate(() => {
+          const root = document.documentElement.style
+          root.setProperty('--safe-left', '44px')
+          root.setProperty('--safe-right', '44px')
+          root.setProperty('--safe-bottom', '20px')
+        })
+      }
       for (const control of await page.getByRole('banner').getByRole('button').all()) {
         await expect(control).toBeInViewport({ ratio: 1 })
-        const box = await control.boundingBox()
-        expect(box?.width).toBeGreaterThanOrEqual(44)
-        expect(box?.height).toBeGreaterThanOrEqual(44)
+        const box = await control.evaluate(node => {
+          if (!(node instanceof HTMLButtonElement)) throw new Error('Expected a toolbar button')
+          return { width: node.offsetWidth, height: node.offsetHeight }
+        })
+        expect(box.width).toBeGreaterThanOrEqual(44)
+        expect(box.height).toBeGreaterThanOrEqual(44)
+        const bounds = await control.boundingBox()
+        const inset = size.width > size.height ? 44 : 0
+        expect(bounds?.x).toBeGreaterThanOrEqual(inset)
+        expect(bounds && bounds.x + bounds.width).toBeLessThanOrEqual(size.width - inset)
       }
       await page.getByRole('button', { name: 'Next page' }).tap()
       await page.getByRole('button', { name: /Reading settings/ }).tap()
@@ -132,4 +148,17 @@ test.describe('touch controls', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width)
     }
   })
+})
+
+test('forced colors keep keyboard focus and the selected tab visible', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' })
+  await page.goto('./index.html')
+  await page.getByRole('tab', { name: 'Contents' }).press('ArrowRight')
+  const selected = page.getByRole('tab', { name: 'Bookmarks', selected: true })
+  await expect(selected).toBeFocused()
+  await expect(selected).toHaveCSS('outline-style', 'solid')
+  await page.getByRole('button', { name: /Reading settings/ }).press('Enter')
+  await expect(page.getByRole('button', { name: 'Close settings' })).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: /Reading settings/ })).toBeFocused()
 })

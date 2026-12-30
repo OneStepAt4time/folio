@@ -130,14 +130,18 @@ async function find(page: Page, phrase: string) {
   await expect(page.getByRole('main')).toBeFocused()
 }
 
-test('two searched passages on the same screen keep independent bookmarks through reflow', async ({ page }) => {
-  await page.locator('#file').setInputFiles(await makeEpub(3, { firstBody: '<p>Morning tide.</p><p>Evening tide.</p>' }))
+test('two searched passages keep independent bookmarks when reflow puts both on a single page', async ({ page }) => {
+  const firstBody = '<p>Morning tide.</p>' + '<p>Quiet sea.</p>'.repeat(7) + '<p>Evening tide.</p>'
+  await page.setViewportSize({ width: 861, height: 360 })
+  await page.locator('#file').setInputFiles(await makeEpub(3, { firstBody }))
   await expect(page.getByText('Morning tide.')).toBeInViewport()
-  await expect(page.getByText('Evening tide.')).toBeInViewport()
+  await expect(page.getByText('Evening tide.')).not.toBeInViewport()
   const mark = page.locator('#bookmark')
   await find(page, 'Morning tide')
   await mark.click()
   await expect(mark).toHaveAttribute('aria-pressed', 'true')
+  await page.setViewportSize({ width: 1280, height: 960 })
+  await expect(page.getByText('Evening tide.')).toBeInViewport()
   await find(page, 'Evening tide')
   await expect(mark).toHaveAttribute('aria-pressed', 'false')
   await expect(mark).toHaveAccessibleName('Bookmark this position')
@@ -147,6 +151,10 @@ test('two searched passages on the same screen keep independent bookmarks throug
   await page.getByRole('button', { name: 'Increase font size' }).click()
   await page.keyboard.press('Escape')
   await expect(mark).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.getByText('Morning tide.')).toBeInViewport()
+  await expect(page.getByText('Evening tide.')).toBeInViewport()
+  await expect(mark).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('tab', { name: 'Bookmarks' }).click()
   const marks = page.getByRole('tabpanel', { name: 'Bookmarks' })
   await expect(marks.getByRole('button', { name: /Remove bookmark/ })).toHaveCount(2)
@@ -155,4 +163,7 @@ test('two searched passages on the same screen keep independent bookmarks throug
   await mark.click()
   await expect(marks.getByRole('button', { name: /Remove bookmark/ })).toHaveCount(1)
   await expect(marks.getByText(/Evening tide/)).toBeVisible()
+  await marks.getByRole('button', { name: 'Remove bookmark 1' }).click()
+  await expect(marks.getByText('No bookmarks yet')).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Bookmarks' })).toBeFocused()
 })
