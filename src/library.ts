@@ -1,4 +1,5 @@
 import './library.css'
+import { savedEdition } from './edition'
 import { initBackup } from './backup'
 import { storageUsage } from './usage'
 import { parseEpub, type Book } from './epub'
@@ -71,8 +72,18 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       const { id, stored } = typeof input === 'string' ? { id: input, stored: true } : await identify(source, book, signal)
       signal.throwIfAborted()
       target = id
-      const { location } = await prepare(id, book.chapters.length, epoch, stored,
-        !('legacyCompatible' in book) || book.legacyCompatible !== false)
+      if (!stored) {
+        const saved = await savedEdition(book, id, signal)
+        signal.throwIfAborted()
+        if (saved) {
+          book.close()
+          target = saved
+          // Open the existing file. Never replace its bytes or reading state.
+          await load(saved, signal)
+          return
+        }
+      }
+      const { location } = await prepare(id, book.chapters.length, epoch, stored, book.legacyCompatible ?? true)
       await book.read(location.chapter, signal)
       const entry = metadata({ ...book, id })
       if (stored) {

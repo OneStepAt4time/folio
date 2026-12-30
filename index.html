@@ -136,6 +136,15 @@
       <button id="library-next" hidden>Next titles</button>
     </div>
   </dialog>
+  <dialog id="duplicate" aria-labelledby="duplicate-title" aria-describedby="duplicate-description">
+    <h2 id="duplicate-title"></h2>
+    <p id="duplicate-description">The identifier and reading order match a saved book. Use the saved copy to compare chapters and keep its place and bookmarks. The new file stays on your device.</p>
+    <form method="dialog" class="backup-actions">
+      <button value="both" autofocus>Keep both</button>
+      <button value="saved">Use saved copy</button>
+      <button value="cancel">Cancel import</button>
+    </form>
+  </dialog>
   <dialog id="confirm" aria-labelledby="remove-title">
     <h2 id="remove-title">Remove book?</h2>
     <p id="remove-message"></p>
