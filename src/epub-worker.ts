@@ -1,22 +1,36 @@
 import { MAX_CHAPTERS, MAX_XML_NODES } from './epub-limits'
 import {
-  BookError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
+  BookError, LimitError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
   type Archive, type XmlNode,
 } from './epub-archive'
 
 /** Data sent to the main thread. All file references are archive-relative keys. */
-export interface Catalog {
+export interface PublicationMetadata {
   title: string
   author: string
+  language?: string
+  creators?: string[]
+  subtitle?: string
+  identifier?: string
+  series?: string
+  sequence?: number
+  edition?: string
+  legacyCompatible?: boolean
+}
+
+export interface Catalog extends PublicationMetadata {
   fingerprint: string
+  warnings: string[]
+  notes: string[]
   cover?: Blob
-  chapters: { title: string; path: string }[]
+  chapters: { title: string; path: string; lang?: string; dir?: string }[]
 }
 
 export interface ChapterData {
   index: number
   title: string
   body: XmlNode
+  siblings?: { start: number; titles: string[] }
 }
 
 function* elements(node: XmlNode, tag: string): Generator<XmlNode, undefined> {
@@ -31,13 +45,40 @@ function first(node: XmlNode, tag: string): XmlNode | undefined {
   return elements(node, tag).next().value
 }
 
-function text(node?: XmlNode): string {
-  return node?.children.map(child => typeof child === 'string' ? child : text(child)).join('') ?? ''
+function* strings(node: XmlNode): Generator<string> {
+  const stack = [node.children.values()]
+  while (stack.length) {
+    const child = stack.at(-1)?.next().value
+    if (child === undefined) stack.pop()
+    else if (typeof child === 'string') yield child
+    else stack.push(child.children.values())
+  }
+}
+
+function hasText(node: XmlNode) {
+  for (const text of strings(node)) if (/\S/u.test(text)) return true
+  return false
 }
 
 function label(node?: XmlNode) {
-  return text(node).replace(/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
-    .trim().replace(/\s+/gu, ' ').slice(0, 512)
+  let value = ''
+  let space = false
+  let remaining = 8192
+  if (!node) return value
+  for (const text of strings(node)) {
+    for (const char of text) {
+      if (--remaining < 0) return value
+      if (/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/u.test(char)) continue
+      if (/\s/u.test(char)) {
+        space = value.length > 0
+        continue
+      }
+      if (value.length + Number(space) + char.length > 512) return value
+      value += space ? ' ' + char : char
+      space = false
+    }
+  }
+  return value
 }
 
 function hasToken(list: string | undefined, token: string) {
@@ -46,7 +87,15 @@ function hasToken(list: string | undefined, token: string) {
 
 // The spine controls reading order. Use the EPUB 3 navigation document or
 // EPUB 2 NCX for labels. Either can omit front matter and notes.
-async function navigation(archive: Archive, nav?: string, ncx?: string) {
+async function navigation(archive: Archive, warnings: Set<string>, nav?: string, ncx?: string) {
+  async function optional(path: string) {
+    try {
+      return await archive.document(path, 'navigation')
+    } catch (error) {
+      warnings.add(error instanceof LimitError ? 'Navigation exceeds reader limits.' : 'Book navigation is unavailable.')
+      return undefined
+    }
+  }
   const titles = new Map<string, Map<string, string>>()
   const remember = (path: string, href: string | undefined, title: string) => {
     const ref = resolveRef(path, href)
@@ -55,16 +104,16 @@ async function navigation(archive: Archive, nav?: string, ncx?: string) {
     if (!anchors.has(ref.fragment)) anchors.set(ref.fragment, title)
     titles.set(ref.path, anchors)
   }
-  if (nav && archive.has(nav)) {
-    const doc = await archive.document(nav)
-    const menus = Array.from(elements(doc, 'nav'))
+  const menu = nav && await optional(nav)
+  if (nav && menu) {
+    const menus = Array.from(elements(menu, 'nav'))
     const toc = menus.find(m => hasToken(m.attrs['epub:type'], 'toc')) ?? menus[0]
     if (toc) {
       for (const a of elements(toc, 'a')) remember(nav, a.attrs.href, label(a))
     }
   }
-  if (!titles.size && ncx && archive.has(ncx)) {
-    const doc = await archive.document(ncx)
+  const doc = !titles.size && ncx && await optional(ncx)
+  if (ncx && doc) {
     for (const point of elements(doc, 'navpoint')) {
       remember(ncx, first(point, 'content')?.attrs.src, label(first(point, 'navlabel')))
     }
@@ -78,14 +127,22 @@ async function navigation(archive: Archive, nav?: string, ncx?: string) {
 function sections(body: XmlNode, titles?: Map<string, string>) {
   const title = titles?.values().next().value
   if (!titles || titles.size < 2) return [{ body, title }]
-  const parts = Array.from(titles.values(), (name): { title: string; body: XmlNode } => ({
-    title: name, body: { tag: 'body', attrs: {}, children: [] },
-  }))
-  const positions = new Map(Array.from(titles.keys(), (key, index) => [key, index]))
+  // Keep the chapter count stable without eagerly reading later documents.
+  // An unlabelled preface belongs with the first named section. A whole-file
+  // navigation entry, when present, gives the preface its own section.
+  const parts = Array.from(titles.keys(), (): { title: string; body: XmlNode } => {
+    const attrs = { ...body.attrs }
+    delete attrs.id
+    return { title: '', body: { tag: 'body', attrs, children: [] } }
+  })
+  const pending = new Map(titles)
   const opening = parts[0]
   if (!opening) invalid()
   opening.body.attrs = body.attrs
-  let index = 0
+  opening.title = pending.get('') ?? pending.get(body.attrs.id ?? '') ?? ''
+  pending.delete('')
+  if (body.attrs.id) pending.delete(body.attrs.id)
+  let index = opening.title ? 1 : 0
   let stack = [opening.body]
   let copies = 0
   function visit(parent: XmlNode) {
@@ -94,18 +151,24 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
         stack.at(-1)?.children.push(child)
         continue
       }
-      const at = child.attrs.id ? positions.get(child.attrs.id) : undefined
-      if (at !== undefined && at > index) {
-        const part = parts[at]
+      const id = child.attrs.id
+      const name = id ? pending.get(id) : undefined
+      if (id && name) {
+        pending.delete(id)
+        const part = parts[index++]
         if (!part) invalid()
-        index = at
-        const ancestors = stack.slice(1)
-        stack = [part.body]
-        for (const node of ancestors) {
-          if (++copies > MAX_XML_NODES) invalid()
-          const wrapper: XmlNode = { tag: node.tag, attrs: {}, children: [] }
-          stack.at(-1)?.children.push(wrapper)
-          stack.push(wrapper)
+        part.title = name
+        if (part !== opening) {
+          const ancestors = stack.slice(1)
+          stack = [part.body]
+          for (const node of ancestors) {
+            if (++copies > MAX_XML_NODES) invalid()
+            const attrs = { ...node.attrs }
+            delete attrs.id
+            const wrapper: XmlNode = { tag: node.tag, attrs, children: [] }
+            stack.at(-1)?.children.push(wrapper)
+            stack.push(wrapper)
+          }
         }
       }
       const element: XmlNode = { tag: child.tag, attrs: child.attrs, children: [] }
@@ -120,33 +183,138 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
 }
 
 const omit = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'noscript',
-  'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc'])
+  'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc',
+  'map', 'area', 'dialog', 'math', 'annotation', 'metadata', 'defs', 'symbol', 'foreignobject', 'foreign'])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
 
-// Emit a data tree. No source attribute, style or URL is copied wholesale.
-// In particular, SVG wrappers contribute their raster <image> only.
-function content(node: XmlNode, path: string, localImage: (key: string) => boolean): XmlNode {
+function language(tag?: string) {
+  if (!tag || tag.length > 64) return
+  try {
+    return Intl.getCanonicalLocales(tag)[0]
+  } catch {
+    return undefined
+  }
+}
+
+function languageAttributes(source: XmlNode['attrs'], target: XmlNode['attrs']) {
+  const lang = language(source['xml:lang'] ?? source.lang)
+  const dir = source.dir?.toLowerCase()
+  if (lang) target.lang = lang
+  if (dir === 'ltr' || dir === 'rtl' || dir === 'auto') target.dir = dir
+}
+
+function describe(pkg: XmlNode, metadata: XmlNode): PublicationMetadata {
+  const refinements = new Map<string, Map<string, string>>()
+  const series: XmlNode[] = []
+  let calibreSeries: string | undefined
+  let calibreIndex: string | undefined
+  for (const meta of elements(metadata, 'meta')) {
+    const { name, content, property, refines } = meta.attrs
+    if (name === 'calibre:series') calibreSeries = content?.trim().slice(0, 512)
+    if (name === 'calibre:series_index') calibreIndex = content
+    if (property === 'belongs-to-collection') series.push(meta)
+    if (!property || !refines?.startsWith('#')) continue
+    const key = refines.slice(1)
+    const properties = refinements.get(key) ?? new Map<string, string>()
+    properties.set(property, label(meta))
+    refinements.set(key, properties)
+  }
+  const get = (node: XmlNode, property: string) => refinements.get(node.attrs.id ?? '')?.get(property)
+  const titles = Array.from(elements(metadata, 'title'))
+  const main = titles.find(title => get(title, 'title-type') === 'main')
+  const subtitle = titles.find(title => get(title, 'title-type') === 'subtitle')
+  const creators: string[] = []
+  for (const node of elements(metadata, 'creator')) {
+    const creator = label(node)
+    if (creator) creators.push(creator)
+    if (creators.length === 16) break
+  }
+  const result: PublicationMetadata = {
+    title: label(main ?? titles.find(title => title !== subtitle) ?? titles[0]) || 'Untitled',
+    author: creators.join(', ').slice(0, 512).replace(/[\uD800-\uDBFF]$/u, '') || 'Unknown author',
+    creators,
+  }
+  if (subtitle && titles.length > 1) result.subtitle = label(subtitle)
+  const lang = language(label(first(metadata, 'language')))
+  if (lang) result.language = lang
+  const uid = first(pkg, 'package')?.attrs['unique-identifier']
+  const ids = Array.from(elements(metadata, 'identifier'))
+  const identifier = label(ids.find(id => uid && id.attrs.id === uid) ?? ids[0])
+  if (identifier) result.identifier = identifier
+  const collection = series.find(series => get(series, 'collection-type') === 'series')
+    ?? series.find(series => !get(series, 'collection-type'))
+  const name = label(collection) || calibreSeries
+  if (name) {
+    result.series = name
+    const raw = collection ? get(collection, 'group-position') : calibreIndex
+    if (raw && /^\d{1,8}(?:\.\d{1,8})?$/u.test(raw)) result.sequence = Number(raw)
+  }
+  return result
+}
+
+function bounded(value: string | undefined, max: number) {
+  return value && /^\d{1,5}$/u.test(value) && Number(value) > 0 && Number(value) <= max
+}
+
+function webAddress(href?: string) {
+  if (!href || href.length > 4096 || !/^https?:\/\//iu.test(href) || /[\\\p{Cc}\p{Cf}]/u.test(href)) return
+  try {
+    const url = new URL(href)
+    if (url.username || url.password || url.href.length > 4096) return
+    return url.href
+  } catch {
+    return undefined
+  }
+}
+
+// Retain only validated semantics. Details are always expanded, so hidden
+// descendants cannot be indexed without being readable on the page.
+function content(node: XmlNode, path: string, localImage: (key: string) => boolean, graphic = false): XmlNode {
   const source = node.attrs
   const attrs: Record<string, string> = {}
   const children: XmlNode['children'] = []
-  const tag = node.tag === 'image' ? 'img' : node.tag
+  const tag = node.tag === 'image' ? 'img'
+    : node.tag === 'details' ? 'section' : node.tag === 'summary' ? 'strong' : node.tag
+  languageAttributes(source, attrs)
+  if (source.title) attrs.title = source.title.slice(0, 512)
   const id = source.id ?? source['xml:id'] ?? (tag === 'a' ? source.name : undefined)
   if (id && id.length <= 2048) attrs.id = id
-  if (tag === 'img') {
+  if (tag === 'th' || tag === 'td') {
+    for (const name of ['colspan', 'rowspan']) {
+      const value = source[name]
+      if (value && bounded(value, 100)) attrs[name] = value
+    }
+    if (tag === 'th' && source.scope && /^(?:row|col|rowgroup|colgroup)$/u.test(source.scope)) attrs.scope = source.scope
+    if (source.headers && source.headers.length <= 2048) {
+      const ids = source.headers.trim().split(/\s+/u)
+      if (ids.length <= 64 && ids[0]) attrs.headers = ids.map(id => 'epub-' + id).join(' ')
+    }
+  } else if (tag === 'img') {
     const ref = resolveRef(path, source.src ?? source['xlink:href'] ?? source.href)
     if (ref && localImage(ref.path)) attrs.image = ref.path
     attrs.alt = source.alt?.slice(0, 1024) ?? ''
+    if (source.width && source.height && bounded(source.width, 16_384) && bounded(source.height, 16_384)
+      && Number(source.width) * Number(source.height) <= 24_000_000) {
+      attrs.width = source.width
+      attrs.height = source.height
+    }
   } else if (tag === 'a') {
     const ref = resolveRef(path, source.href)
     if (ref) {
       attrs.path = ref.path
       attrs.fragment = ref.fragment
+    } else {
+      const external = webAddress(source.href)
+      if (external) attrs.external = external
     }
   }
+  const inSvg = graphic || tag === 'svg'
   for (const child of node.children) {
-    if (typeof child === 'string') children.push(child)
-    else if (!omit.has(child.tag) && child.attrs.hidden === undefined) {
-      children.push(content(child, path, localImage))
+    if (typeof child === 'string') {
+      if (!inSvg) children.push(child)
+    } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
+      if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
+      children.push(content(child, path, localImage, inSvg))
     }
   }
   return { tag, attrs, children }
@@ -164,7 +332,7 @@ function readManifest(opf: string, manifest: XmlNode, metadata: XmlNode) {
     if (!path || !attrs.id) continue
     if (items.has(attrs.id)) invalid()
     items.set(attrs.id, path)
-    const mime = attrs['media-type']?.toLowerCase()
+    const mime = attrs['media-type']?.split(';', 1)[0]?.trim().toLowerCase()
     if (hasToken(attrs.properties, 'nav')) nav = path
     if (mime === 'application/x-dtbncx+xml') ncx = path
     if (mime === 'application/xhtml+xml' || mime === 'text/html') docs.add(path)
@@ -183,12 +351,19 @@ function readManifest(opf: string, manifest: XmlNode, metadata: XmlNode) {
 
 // Publishers may obfuscate embedded fonts even when the text is readable.
 // Reject encrypted reading documents while ignoring fonts we never load.
-async function checkEncryption(archive: Archive, docs: Set<string>) {
+async function checkEncryption(archive: Archive, docs: Set<string>, items: Map<string, string>, spine: XmlNode) {
   if (!archive.has('META-INF/encryption.xml')) return
-  const encryption = await archive.document('META-INF/encryption.xml')
+  const reading = new Set(docs)
+  for (const { attrs } of elements(spine, 'itemref')) {
+    const path = items.get(attrs.idref ?? '')
+    if (path) reading.add(path)
+  }
+  const encryption = await archive.document('META-INF/encryption.xml', 'control').catch(() => {
+    throw new BookError('Folio could not verify this book’s protection. Choose a DRM-free EPUB.')
+  })
   for (const { attrs } of elements(encryption, 'cipherreference')) {
-    const path = resolveRef('', attrs.URI)?.path
-    if (path && docs.has(path)) throw new BookError(PROTECTED_EPUB)
+    const path = resolveRef('', attrs.URI, true)?.path
+    if (!path || reading.has(path)) throw new BookError(PROTECTED_EPUB)
   }
 }
 
@@ -222,22 +397,41 @@ async function picture(archive: Archive, path: string, mime: string, maxSide: nu
 }
 
 async function publication(archive: Archive) {
-  const container = await archive.document('META-INF/container.xml')
+  const warnings = new Set<string>()
+  if (archive.skipped) warnings.add('Some archive entries were ignored.')
+  const container = await archive.document('META-INF/container.xml', 'control')
   const root = first(container, 'rootfile')?.attrs['full-path']
   const opf = resolveRef('', root)?.path
   if (!opf) invalid()
-  const pkg = await archive.document(opf)
+  const reserved = new Set(['mimetype', 'META-INF/container.xml', 'META-INF/encryption.xml'])
+  const conflict = 'This EPUB assigns conflicting roles to the same file. Choose another copy.'
+  if (reserved.has(opf)) throw new BookError(conflict)
+  reserved.add(opf)
+  const pkg = await archive.document(opf, 'package')
   const metadata = first(pkg, 'metadata')
   const manifest = first(pkg, 'manifest')
   const spine = first(pkg, 'spine')
   if (!metadata || !manifest || !spine) invalid()
   const { items, docs, imageMime, cover, nav, ncx } = readManifest(opf, manifest, metadata)
-  await checkEncryption(archive, docs)
-  const titles = await navigation(archive, nav, ncx)
+  for (const path of items.values()) {
+    if (reserved.has(path) || (docs.has(path) && imageMime.has(path))) throw new BookError(conflict)
+  }
+  const description = describe(pkg, metadata)
+  const defaults: XmlNode['attrs'] = { lang: description.language ?? 'und' }
+  languageAttributes(first(pkg, 'package')?.attrs ?? {}, defaults)
+  await checkEncryption(archive, docs, items, spine)
+  const titles = await navigation(archive, warnings, nav, ncx)
   const chapters: Catalog['chapters'] = []
   const sources: SpineItem[] = []
   const seen = new Set<string>()
-  const localImage = (key: string) => archive.has(key) && imageMime.has(key)
+  const notes = new Set<string>()
+  let missing = 0
+  let legacyCompatible = true
+  const localImage = (key: string) => {
+    if (archive.hasImage(key) && imageMime.has(key)) return true
+    warnings.add('Some illustrations are unavailable.')
+    return false
+  }
 
   // XHTML files are the random-access unit in an EPUB. Keep a split document
   // only until another file is requested, even during a book-wide search.
@@ -246,12 +440,18 @@ async function publication(archive: Archive) {
     if (previous?.path === item.path) return previous.parts
     previous = undefined
     const doc = await archive.document(item.path)
-    const body = content(first(doc, 'body') ?? invalid(), item.path, localImage)
+    const raw = first(doc, 'body') ?? invalid()
+    if (raw.attrs.hidden !== undefined || raw.attrs['aria-hidden'] === 'true') invalid()
+    const body = content(raw, item.path, localImage)
+    const inherited = { ...defaults }
+    languageAttributes(first(doc, 'html')?.attrs ?? {}, inherited)
+    body.attrs = { ...inherited, ...body.attrs }
     const parts = sections(body, item.titles)
+    const fallback = label(first(doc, 'title'))
     for (const part of parts) {
       if (!part.title) {
         const heading = first(part.body, 'h1') ?? first(part.body, 'h2') ?? first(part.body, 'h3')
-        part.title = label(heading) || label(first(doc, 'title'))
+        part.title = label(heading) || fallback
       }
     }
     if (parts.length > 1 || !chapters.length) previous = { path: item.path, parts }
@@ -262,17 +462,29 @@ async function publication(archive: Archive) {
   let openingIsCover = false
   for (const { attrs } of elements(spine, 'itemref')) {
     const path = items.get(attrs.idref ?? '')
-    if (!path || path === nav || !docs.has(path) || seen.has(path)) continue
+    if (path && path === nav) continue
+    if (!path || !docs.has(path) || !archive.has(path)) {
+      missing++
+      legacyCompatible = false
+      continue
+    }
+    if (attrs.linear?.trim().toLowerCase() === 'no') {
+      notes.add(path)
+      legacyCompatible = false
+      continue
+    }
+    if (seen.has(path)) legacyCompatible = false
     seen.add(path)
     const item = { path, start: chapters.length, titles: titles.get(path) }
-    const names = Array.from(item.titles?.values() ?? [])
+    let names = Array.from(item.titles?.values() ?? [])
+    if (names.length > 1) legacyCompatible = false
     // Inspect only the opening page to recognize an image-only cover or
     // empty front matter. Later documents are left compressed in the file.
     if (!chapters.length) {
       const parts = await load(item)
       const opening = parts[0]
       if (!opening) invalid()
-      if (parts.length === 1 && !text(opening.body).trim()) {
+      if (parts.length === 1 && !hasText(opening.body)) {
         const local = Array.from(elements(opening.body, 'img'), img => img.attrs.image).filter(Boolean)
         if (!local.length) continue
         if (local.length === 1 && local[0] && (cover === local[0] || (!cover && /cover/i.test(path)))) {
@@ -280,7 +492,11 @@ async function publication(archive: Archive) {
           openingIsCover = true
         }
       }
-      if (!names.length) names.push(opening.title ?? '')
+      names = parts.map(part => part.title ?? '')
+    } else if (names.length > 1) {
+      // The order of nested anchors can differ from the TOC order. Use
+      // neutral placeholders until that document is actually requested.
+      names.fill('')
     }
     if (!names.length) names.push('')
     for (const name of names) {
@@ -291,17 +507,27 @@ async function publication(archive: Archive) {
   }
   if (!chapters.length) throw new BookError('No readable chapters found. Choose a reflowable EPUB.')
 
+  if (missing) warnings.add(missing === 1 ? '1 reading order entry is missing or unsupported.'
+    : `${missing} reading order entries are missing or unsupported.`)
+  for (const path of seen) notes.delete(path)
   const catalog: Catalog = {
-    title: label(first(metadata, 'title')) || 'Untitled',
-    author: label(first(metadata, 'creator')) || 'Unknown author',
+    ...description,
     fingerprint: archive.fingerprint,
+    warnings: Array.from(warnings),
+    notes: Array.from(notes),
+    legacyCompatible,
     chapters,
   }
   const coverMime = coverPath && imageMime.get(coverPath)
+  if (catalog.identifier && !warnings.size) {
+    const edition = await archive.edition(catalog.identifier, Array.from(new Set(sources), item => item.path))
+    if (edition) catalog.edition = edition
+  }
   if (coverPath && coverMime) {
     // A damaged cover should not prevent reading the text.
     const thumbnail = await picture(archive, coverPath, coverMime, 320).catch(() => null)
-    if (thumbnail) {
+    if (!thumbnail) catalog.warnings.push('The cover is unavailable.')
+    else {
       catalog.cover = thumbnail
       // Keep reading positions compatible with editions that use the first
       // spine document solely to display their catalog cover.
@@ -326,7 +552,17 @@ async function publication(archive: Archive) {
     }
     const part = parts[at]
     if (!part?.body.children.length) throw new BookError('This chapter is missing. Choose another chapter from Contents.')
-    return { index: item.start + at, title: part.title ?? '', body: part.body }
+    const result: ChapterData = { index: item.start + at, title: part.title ?? '', body: part.body }
+    if (parts.length > 1) {
+      result.siblings = { start: item.start, titles: parts.map(part => part.title ?? '') }
+    }
+    return result
+  }
+
+  async function note(path: string) {
+    if (!notes.has(path)) invalid()
+    const parts = await load({ path, start: 0, titles: undefined })
+    return parts[0]?.body ?? invalid()
   }
 
   async function image(path: string) {
@@ -334,7 +570,7 @@ async function publication(archive: Archive) {
     if (!mime) invalid()
     return picture(archive, path, mime, 1920)
   }
-  return { catalog, chapter, image }
+  return { catalog, chapter, image, note }
 }
 
 function containsId(node: XmlNode, id: string): boolean {
@@ -355,11 +591,18 @@ async function respond(request: unknown) {
     return current.chapter(request.chapter, fragment)
   }
   if ('image' in request && typeof request.image === 'string') return current.image(request.image)
+  if ('note' in request && typeof request.note === 'string') return current.note(request.note)
   invalid()
 }
 
+let expected = 0
+let busy = false
 self.onmessage = ({ data }: MessageEvent<unknown>) => {
-  respond(data).then(result => postMessage(result)).catch((error: unknown) => {
-    postMessage({ error: error instanceof BookError ? error.message : INVALID_EPUB })
-  })
+  const id = data instanceof File ? 0 : data && typeof data === 'object' && 'id' in data ? data.id : undefined
+  if (busy || id !== expected) return
+  busy = true
+  expected++
+  respond(data).then(result => postMessage({ id, result })).catch((error: unknown) => {
+    postMessage({ id, error: error instanceof BookError ? error.message : INVALID_EPUB })
+  }).finally(() => { busy = false })
 }

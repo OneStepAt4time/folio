@@ -36,11 +36,11 @@ export function watchImages(book: Book, viewport: HTMLElement, reflow: () => voi
         return
       }
       img.onload = () => {
-        img.width = img.naturalWidth
-        img.height = img.naturalHeight
+        if (!img.hasAttribute('width')) img.width = img.naturalWidth
+        if (!img.hasAttribute('height')) img.height = img.naturalHeight
         // A src-less image can grow to fit its alt text and move later
         // columns out of view. Preserve its box even while it is unloaded.
-        img.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`
+        img.style.aspectRatio = `${img.getAttribute('width')} / ${img.getAttribute('height')}`
         reflow()
       }
       img.onerror = () => unavailable(img)

@@ -2,6 +2,7 @@ import './style.css'
 import './panels.css'
 import { initAbout } from './about'
 import type { Book } from './epub'
+import { initReferences } from './epub-references'
 import { SessionError } from './epub-session'
 import { example } from './example'
 import sampleCover from './cover.webp'
@@ -17,6 +18,9 @@ import { el, initAppearance, initControls, initPanel, label, notify, setCover } 
 const reader = el('reader')
 const viewport = el('viewport')
 const article = el('content')
+const bookWarnings = document.createElement('div')
+bookWarnings.setAttribute('role', 'status')
+el('author').after(bookWarnings)
 const drawer = el('drawer', HTMLDialogElement)
 const prev = el('prev', HTMLButtonElement)
 const next = el('next', HTMLButtonElement)
@@ -112,6 +116,9 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   if (offset !== 'end' && (offset || state.marks.some(mark => mark.chapter === chapter))) {
     offset = validateChapter(id, chapter, searchable(content).length, offset)
   }
+  article.lang = section.lang ?? (id === sampleId ? 'en' : 'und')
+  article.dir = section.dir ?? 'ltr'
+  bookWarnings.textContent = book.warnings?.join(' ') ?? ''
   article.replaceChildren(content.cloneNode(true))
   stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()
@@ -198,6 +205,7 @@ initLibrary(sample, display, undefined, key => {
   renderMarks()
 })
 initNavigation(turn, turnTo)
+initReferences(article, () => book, (chapter, fragment) => openChapter(chapter, 0, fragment))
 el('index').onclick = () => showContents(true)
 el('saved').onclick = () => {
   showContents(false)
