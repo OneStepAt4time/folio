@@ -2,7 +2,7 @@ import { isEntry, metadata, type Entry } from './catalog'
 import { storageMessage, transaction } from './database'
 import { MiB } from './epub-limits'
 import {
-  appearance, clean, compatible, isId, key, legacy, maxMarks, order, pendingStates,
+  appearance, clean, compatible, isId, key, legacy, maxMarks, oldLayout, order, pendingStates,
   position, preferences, record, remember, restored, sampleId, type ReadingPosition, type ReadingState,
 } from './storage'
 import { el } from './ui'
@@ -38,10 +38,10 @@ function readPosition(value: unknown): ReadingPosition {
 }
 
 function readState(value: unknown) {
-  if (!value || typeof value !== 'object' || !compatible(value)
+  if (!value || typeof value !== 'object' || (!compatible(value) && !oldLayout(value))
     || !('marks' in value) || !Array.isArray(value.marks) || value.marks.length > maxMarks
     || !('location' in value)) reject()
-  return record(clean({ location: readPosition(value.location), marks: value.marks.map(readPosition) }))
+  return record(clean({ location: readPosition(value.location), marks: value.marks.map(readPosition) }), oldLayout(value) ? 1 : 2)
 }
 
 function validate(data: unknown): Backup {
@@ -96,7 +96,7 @@ async function exportData(temporary: Map<string, Entry>) {
       if (!row) return
       if (isId(row.key)) {
         const value: unknown = row.value
-        if (compatible(value)) item(row.key).reading = record(clean(value))
+        if (compatible(value) || oldLayout(value)) item(row.key).reading = record(clean(value), oldLayout(value) ? 1 : 2)
         else item(row.key).recovery = JSON.stringify(value)
       }
       row.continue()
@@ -111,10 +111,13 @@ async function exportData(temporary: Map<string, Entry>) {
     })
   }).then(() => false, () => true)
   for (const [id, entry] of temporary) item(id).entry = entry
-  for (const [id, state] of pendingStates()) item(id).reading = record(state)
+  for (const [id, state] of pendingStates(sessionOnly)) item(id).reading = record(state)
   item(sampleId)
   for (const row of items.values()) {
-    if (!row.reading) row.reading = record(clean(legacy(row.id)))
+    if (!row.reading) {
+      const old = legacy(row.id)
+      row.reading = record(clean(old), old && row.id !== sampleId ? 1 : 2)
+    }
   }
   const json = JSON.stringify(validate({ format: 'folio', version: 1, appearance: preferences(), books: [...items.values()] }))
   const file = new Blob([json], { type: 'application/json' })
@@ -154,9 +157,13 @@ async function restore(data: Backup) {
         if (current === undefined) q.store('recovery').put(recovery, id)
       })
       if (reading) q.get('reading', id, raw => {
-        if (raw !== undefined && !compatible(raw)) reject()
+        if (raw !== undefined && !compatible(raw) && !oldLayout(raw)) reject()
         const previous = raw ?? legacy(id)
-        const next = previous ? merge(clean(previous), reading) : reading
+        const older = oldLayout(raw) || (raw === undefined && !!previous && id !== sampleId)
+        if (previous && older !== oldLayout(reading)) {
+          throw new BackupError('Open this book first to update its old reading positions, then retry. No changes were made.')
+        }
+        const next = previous ? record(merge(clean(previous), reading), older ? 1 : 2) : reading
         q.store('reading').put(next, id)
         updated.set(id, next)
       })

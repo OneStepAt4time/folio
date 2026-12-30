@@ -41,10 +41,10 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     if (target === id) stop()
     if (current === id) {
       show(sampleId, sample)
-      if (shelf.open) {
+      if (shelf.open && dialog.open) {
         shelf.close()
         el('library').focus()
-      }
+      } else if (shelf.open) renderShelf()
     } else if (shelf.open) renderShelf()
   })
 
@@ -75,7 +75,15 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
         !('legacyCompatible' in book) || book.legacyCompatible !== false)
       await book.read(location.chapter, signal)
       const entry = metadata({ ...book, id })
-      if (stored) await selectBook(id, epoch, signal, entry)
+      if (stored) {
+        try {
+          await selectBook(id, epoch, signal, entry)
+          status('current')
+        } catch (error) {
+          if (error instanceof MissingBook || error instanceof Removed || signal.aborted) throw error
+          status('current', 'Last opened book not saved. ' + storageMessage(error))
+        }
+      }
       signal.throwIfAborted()
       signal.removeEventListener('abort', book.close)
       show(id, book)
@@ -97,6 +105,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
           show(sampleId, sample)
           return
         }
+        if (signal.aborted && current === id) status(id, 'Copy not saved. Reopen the EPUB or export your progress in Library.')
         if (!signal.aborted) status(id, 'Temporary copy. Changes not saved. ' + storageMessage(error) + ' Export a backup in Library.')
       }
     } catch (error) {
@@ -134,7 +143,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   }
 
   el('cancel-import').onclick = () => {
-    const restore = target === current && current !== sampleId
+    const restore = target === current && current !== sampleId && temporary.has(current)
     stop()
     if (restore) open(previous === current ? sampleId : previous)
     else notify('Opening cancelled.')
@@ -146,6 +155,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     message.textContent = `Remove “${entry.title}” and its bookmarks from this browser? Your original file will stay on your device.`
     remove.onclick = () => {
       remove.disabled = true
+      status('remove')
       const active = current === entry.id
       if (target === entry.id) stop()
       deleteBook(entry.id, undefined, damaged).then(() => {

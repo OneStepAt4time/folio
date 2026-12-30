@@ -178,3 +178,53 @@ test('another tab deleting the same book wins over a paused import', async ({ pa
   await expect(page.locator('#book-title')).toHaveText(sample)
   await expect((await library(page)).getByText(imported)).toHaveCount(0)
 })
+test('a stale tab cannot recreate progress after another tab deletes and reimports the EPUB', async ({ page, context }) => {
+  await open(page)
+  const book = await makeEpub(3)
+  await page.locator('#file').setInputFiles(book)
+  await expect((await library(page)).getByText(imported)).toBeVisible()
+  await page.keyboard.press('Escape')
+  const stale = await context.newPage()
+  // Suppress live updates. The database transaction must defend itself.
+  await stale.addInitScript(() => { Reflect.deleteProperty(window, 'BroadcastChannel') })
+  await open(stale)
+  await expect(stale.locator('#book-title')).toHaveText(imported)
+  await remove(page)
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await page.locator('#file').setInputFiles(book)
+  await expect((await library(page)).getByText(imported)).toBeVisible()
+  await stale.locator('#bookmark').click()
+  await expect(stale.locator('#book-title')).toHaveText(sample)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('interleaved edits to different marks retain both and keep the latest page turn', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  await other.locator('#next').click()
+  await Promise.all([page.locator('#bookmark').click(), other.locator('#bookmark').click()])
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(2)
+})
+
+test('a legacy offset within the file limit is checked against the actual chapter', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const location = { chapter: 0, offset: 200_000 }
+    localStorage.setItem('folio.v1.verne-en-towle', JSON.stringify({
+      location, marks: [location, { chapter: 0, offset: 105 }],
+    }))
+  })
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('1')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+  await page.reload()
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+})

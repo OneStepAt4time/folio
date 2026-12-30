@@ -115,3 +115,41 @@ test('failure to access IndexedDB keeps sample and EPUB session changes separate
   await page.locator('#books').getByText(sample).click()
   await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
 })
+for (const [name, guidance] of [
+  ['QuotaExceededError', 'Storage is full'],
+  ['DataError', 'Library data is unavailable'],
+  ['AbortError', 'Saving was interrupted'],
+  ['VersionError', 'newer version'],
+] as const) {
+  test(`an import rejected with ${name} has specific guidance`, async ({ page }) => {
+    await open(page)
+    await page.evaluate(errorName => {
+      const put = Reflect.get(IDBObjectStore.prototype, 'put')
+      IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+        if (this.name === 'files') throw new DOMException('Write failed', errorName)
+        return put.call(this, value, key)
+      }
+    }, name)
+    await page.locator('#file').setInputFiles(await makeEpub(3))
+    await expect(page.locator('#storage-state')).toContainText(guidance)
+    await page.getByRole('link', { name: 'Go ashore' }).click()
+    await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  })
+}
+
+test('releasing an active database connection allows an additive repair in another tab', async ({ page }) => {
+  await open(page)
+  await page.locator('#bookmark').click()
+  const next = await page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const request = indexedDB.open('folio', 3)
+    request.onblocked = () => reject(new Error('The active reader blocked another tab'))
+    request.onerror = () => reject(new Error('Upgrade failed'))
+    request.onsuccess = () => { request.result.close(); resolve(request.result.version) }
+  }))
+  expect(next).toBe(3)
+  await page.locator('#next').click()
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+})

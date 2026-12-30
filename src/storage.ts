@@ -136,8 +136,13 @@ export function compatible(value: unknown) {
     && 'renderer' in value && value.renderer === 2
 }
 
-export function record(state: ReadingState) {
-  return { schema: 2, renderer: 2, location: state.location, marks: state.marks }
+export function oldLayout(value: unknown) {
+  return !!value && typeof value === 'object' && 'schema' in value && value.schema === 2
+    && 'renderer' in value && value.renderer === 1
+}
+
+export function record(state: ReadingState, renderer: 1 | 2 = 2) {
+  return { schema: 2, renderer, location: state.location, marks: state.marks }
 }
 
 interface Session {
@@ -197,7 +202,8 @@ export async function prepare(id: string, count: number, epoch: number, stored: 
       q.get('reading', id, current => {
         const raw = current ?? (deleted ? null : old)
         if (!raw) return
-        const v1 = current === undefined && typeof raw === 'object' && !('schema' in raw) && !('renderer' in raw)
+        const v1 = oldLayout(raw)
+          || (current === undefined && typeof raw === 'object' && !('schema' in raw) && !('renderer' in raw))
         if (!compatible(raw) && !(v1 && legacyCompatible)) {
           status('migration', 'Saved positions use a different book layout. The originals are in your recovery backup. Start from Contents.')
           q.store('recovery').put(raw, id)
@@ -275,7 +281,7 @@ function flush(id: string, session: Session) {
       session.state.marks = next.marks
       redraw?.(id)
     }
-    channel?.postMessage({ id })
+    if (edits.size) channel?.postMessage({ id })
     flush(id, session)
   }).catch((error: unknown) => {
     session.writing = false
@@ -302,16 +308,16 @@ export function validateChapter(id: string, chapter: number, length: number, off
 }
 /** Overlay only pending session changes. A clean, inactive tab must not
  * overwrite another tab's more recent position in an exported backup. */
-export function pendingStates() {
+export function pendingStates(includeClean = false) {
   const states = new Map<string, ReadingState>()
   for (const [id, session] of sessions) {
-    if (!session.stored || session.location || session.edits.size || session.writing) states.set(id, session.state)
+    if (includeClean || !session.stored || session.location || session.edits.size || session.writing) states.set(id, session.state)
   }
   return states
 }
 
 export function restored(id: string, value: ReadingState) {
   const session = sessions.get(id)
-  if (session) Object.assign(session.state, clean(value, session.count))
+  if (session && !session.writing && !session.edits.size && !session.location) Object.assign(session.state, clean(value, session.count))
   channel?.postMessage({ id })
 }
