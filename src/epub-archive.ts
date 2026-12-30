@@ -183,6 +183,25 @@ export async function openArchive(file: File) {
   }
 }
 
+// A GIF or a container that declares a sequence must pass through a
+// static bitmap before reaching an <img>. Never schedule animated playback.
+function mayAnimate(bytes: Uint8Array, mime: string) {
+  if (mime === 'image/gif') return true
+  if (mime === 'image/webp') return Boolean((bytes[20] ?? 0) & 2) && bytes[15] === 88
+  if (mime === 'image/avif') {
+    const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0)
+    return size < 16 || size > 4096 || new TextDecoder().decode(bytes.subarray(8, size)).includes('avis')
+  }
+  if (mime === 'image/png') {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at)) {
+      if (view.getUint32(at + 4) === 0x6163544c) return true // acTL
+      if (view.getUint32(at + 4) === 0x49444154) return false // IDAT
+    }
+  }
+  return false
+}
+
 export class Archive {
   constructor(private readonly files: Map<string, FileEntry>, readonly fingerprint: string) {}
 
@@ -223,6 +242,6 @@ export class Archive {
     checkSize(size.width > 0 && size.height > 0 && size.width <= 16_384 && size.height <= 16_384
       && size.width * size.height <= 24_000_000)
     const blob = new Blob([bytes], { type: mime })
-    return { blob, width: size.width, height: size.height }
+    return { blob, width: size.width, height: size.height, freeze: mayAnimate(bytes, mime) }
   }
 }

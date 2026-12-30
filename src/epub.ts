@@ -1,7 +1,9 @@
 import { EpubSession } from './epub-session'
 import type { XmlNode } from './epub-archive'
-import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH } from './epub-limits'
+import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES } from './epub-limits'
 import type { Catalog, ChapterData } from './epub-worker'
+
+export interface Illustration { blob: Blob; pixels: number }
 
 export interface Book {
   title: string
@@ -12,7 +14,7 @@ export interface Book {
   read(index: number, signal?: AbortSignal): Promise<DocumentFragment>
   /** A note may point into a later section of a shared XHTML file. */
   resolve?(index: number, signal: AbortSignal, fragment: string): Promise<{ index: number; content: DocumentFragment }>
-  image?(path: string, signal: AbortSignal): Promise<Blob | null>
+  image?(path: string, signal: AbortSignal): Promise<Illustration | null>
   close?(): void
 }
 
@@ -24,13 +26,14 @@ const formatting = new Set([
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
 ])
 
-function isNode(value: unknown, depth = 0): value is XmlNode {
-  return depth <= MAX_XML_DEPTH && !!value && typeof value === 'object'
+type NodeHeader = Omit<XmlNode, 'children'> & { children: unknown[] }
+
+function isNode(value: unknown): value is NodeHeader {
+  return !!value && typeof value === 'object'
     && 'tag' in value && typeof value.tag === 'string'
     && 'attrs' in value && !!value.attrs && typeof value.attrs === 'object'
     && Object.values(value.attrs).every(attr => typeof attr === 'string')
     && 'children' in value && Array.isArray(value.children)
-    && value.children.every((child: unknown) => typeof child === 'string' || isNode(child, depth + 1))
 }
 
 function isCatalog(value: unknown): value is Catalog {
@@ -46,14 +49,14 @@ function isCatalog(value: unknown): value is Catalog {
       && 'path' in chapter && typeof chapter.path === 'string')
 }
 
-function isChapter(value: unknown): value is ChapterData {
+function isChapter(value: unknown): value is Omit<ChapterData, 'body'> & { body: NodeHeader } {
   return !!value && typeof value === 'object'
     && 'index' in value && typeof value.index === 'number' && Number.isInteger(value.index)
     && 'title' in value && typeof value.title === 'string'
     && 'body' in value && isNode(value.body)
 }
 
-function render(body: XmlNode, starts: Map<string, number>) {
+async function render(body: NodeHeader, starts: Map<string, number>, signal?: AbortSignal) {
   function localLink(path: string, fragment?: string) {
     const target = starts.get(path)
     if (target === undefined) return
@@ -66,7 +69,7 @@ function render(body: XmlNode, starts: Map<string, number>) {
     return link
   }
 
-  function append(parent: ParentNode, node: XmlNode): void {
+  function append(parent: ParentNode, node: NodeHeader): ParentNode | undefined {
     const { tag, attrs } = node
     let element: HTMLElement | undefined
     if (tag === 'img') {
@@ -90,15 +93,40 @@ function render(body: XmlNode, starts: Map<string, number>) {
       if (attrs.id) element.id = 'epub-' + attrs.id
       parent.append(element)
     }
-    const target = element ?? parent
-    for (const child of node.children) {
-      if (typeof child === 'string') target.append(child)
-      else append(target, child)
-    }
+    return element ?? parent
   }
 
   const content = document.createDocumentFragment()
-  append(content, body)
+  const stack = [{ target: content as ParentNode, children: [body] as unknown[], next: 0 }]
+  let count = 0
+  let images = 0
+  let slice = performance.now()
+  const deadline = slice + 30_000
+  // Validate and render one depth-first pass. Yield on large documents before
+  // they can monopolize input, keeping the previous page mounted throughout.
+  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+    if (frame.next === frame.children.length) {
+      stack.pop()
+      continue
+    }
+    if (++count > MAX_XML_NODES * 2 || stack.length > MAX_XML_DEPTH + 1) throw new Error('Chapter too complex.')
+    if (count % 512 === 0 && (count === 1024 || performance.now() - slice > 8)) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      signal?.throwIfAborted()
+      slice = performance.now()
+      if (slice > deadline) throw new Error('This chapter took too long to render.')
+    }
+    const child = frame.children[frame.next++]
+    if (typeof child === 'string') {
+      frame.target.append(child)
+      continue
+    }
+    if (!isNode(child)) throw new Error('Invalid chapter content.')
+    if (child.tag === 'img' && ++images > 2048) throw new Error('Too many illustrations in this chapter.')
+    const target = append(frame.target, child)
+    if (target && child.children.length) stack.push({ target, children: child.children, next: 0 })
+  }
+  signal?.throwIfAborted()
   return content
 }
 
@@ -127,7 +155,7 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
     const chapter = catalog.chapters[result.index]
     if (!chapter || chapter.path !== catalog.chapters[index]?.path) throw new Error('Invalid chapter destination.')
     if (result.title) chapter.title = result.title
-    const content = render(result.body, starts)
+    const content = await render(result.body, starts, signal)
     cache.delete(result.index)
     cache.set(result.index, content)
     // Keep the last two source fragments. No image bytes or URLs enter the cache.
@@ -142,8 +170,11 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
     resolve: load,
     async image(path, signal) {
       const result = await session.request({ image: path }, signal)
-      return result instanceof Blob && result.size <= MAX_IMAGE_BYTES
-        && /^image\/(?:png|jpeg|gif|webp|avif)$/.test(result.type) ? result : null
+      if (!result || typeof result !== 'object' || !('blob' in result) || !('pixels' in result)) return null
+      const { blob, pixels } = result
+      return blob instanceof Blob && blob.size <= MAX_IMAGE_BYTES
+        && typeof pixels === 'number' && Number.isSafeInteger(pixels) && pixels > 0 && pixels <= 24_000_000
+        && /^image\/(?:png|jpeg|webp|avif)$/.test(blob.type) ? { blob, pixels } : null
     },
     close() {
       cache.clear()
