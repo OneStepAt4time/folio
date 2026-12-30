@@ -1,6 +1,6 @@
 import EpubWorker from './epub-worker?worker&inline'
 
-type Request = File | { chapter: number; fragment?: string } | { image: string }
+type Request = File | { chapter: number; fragment?: string } | { image: string } | { note: string }
 
 /** A terminated session requires a fresh worker, even for a valid chapter. */
 export class SessionError extends Error {}

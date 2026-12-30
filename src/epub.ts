@@ -12,6 +12,7 @@ export interface Book extends PublicationMetadata {
   /** A note may point into a later section of a shared XHTML file. */
   resolve?(index: number, signal: AbortSignal, fragment: string): Promise<{ index: number; content: DocumentFragment }>
   image?(path: string, signal: AbortSignal): Promise<Blob | null>
+  note?(path: string, signal: AbortSignal): Promise<DocumentFragment>
   close?(): void
 }
 
@@ -47,6 +48,8 @@ function isCatalog(value: unknown): value is Catalog {
     && (!('legacyCompatible' in value) || typeof value.legacyCompatible === 'boolean')
     && 'warnings' in value && Array.isArray(value.warnings) && value.warnings.length <= 16
     && value.warnings.every((warning: unknown) => typeof warning === 'string' && warning.length <= 256)
+    && 'notes' in value && Array.isArray(value.notes) && value.notes.length <= MAX_CHAPTERS
+    && value.notes.every((path: unknown) => typeof path === 'string' && path.length <= 2048)
     && 'fingerprint' in value && typeof value.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprint)
     && (!('cover' in value) || (value.cover instanceof Blob && value.cover.size <= MAX_IMAGE_BYTES))
     && 'chapters' in value && Array.isArray(value.chapters)
@@ -61,11 +64,24 @@ function isChapter(value: unknown): value is ChapterData {
     && 'index' in value && typeof value.index === 'number' && Number.isInteger(value.index)
     && 'title' in value && typeof value.title === 'string'
     && 'body' in value && isNode(value.body)
+    && (!('siblings' in value) || (!!value.siblings && typeof value.siblings === 'object'
+      && 'start' in value.siblings && typeof value.siblings.start === 'number' && Number.isInteger(value.siblings.start)
+      && 'titles' in value.siblings && Array.isArray(value.siblings.titles)
+      && value.siblings.titles.length <= MAX_CHAPTERS
+      && value.siblings.titles.every((title: unknown) => typeof title === 'string' && title.length <= 512)))
 }
 
-function render(body: XmlNode, starts: Map<string, number>) {
+function render(body: XmlNode, starts: Map<string, number>, notes: Set<string>, note = false) {
+  const prefix = note ? 'note-' : 'epub-'
   function localLink(path: string, fragment?: string) {
     const target = starts.get(path)
+    if (notes.has(path)) {
+      const button = document.createElement('button')
+      button.dataset.note = path
+      button.setAttribute('aria-haspopup', 'dialog')
+      if (fragment) button.dataset.fragment = 'note-' + fragment
+      return button
+    }
     if (target === undefined) return
 
     // Keep native keyboard activation. The reader handles the actual jump.
@@ -88,18 +104,35 @@ function render(body: XmlNode, starts: Map<string, number>) {
       img.alt = attrs.alt ?? ''
       img.dataset.image = attrs.image
       img.decoding = 'async'
+      if (attrs.width && attrs.height) {
+        img.width = Number(attrs.width)
+        img.height = Number(attrs.height)
+      }
       element = img
+    } else if (tag === 'a' && attrs.external) {
+      const button = document.createElement('button')
+      button.dataset.external = attrs.external
+      button.setAttribute('aria-haspopup', 'dialog')
+      button.setAttribute('aria-description', 'Inspect web address')
+      element = button
     } else if (tag === 'a' && attrs.path) {
       element = localLink(attrs.path, attrs.fragment)
     } else if (formatting.has(tag)) {
       element = document.createElement(tag)
+      if (element instanceof HTMLTableCellElement) {
+        if (attrs.colspan) element.colSpan = Number(attrs.colspan)
+        if (attrs.rowspan) element.rowSpan = Number(attrs.rowspan)
+        if (attrs.scope) element.scope = attrs.scope
+        if (attrs.headers) element.headers = note ? attrs.headers.replace(/\bepub-/gu, prefix) : attrs.headers
+      }
     }
     // Preserve inbound references even if the destination has a broken link.
     if (!element && (attrs.id || (tag !== 'body' && (attrs.lang || attrs.dir)))) element = document.createElement('span')
     if (element) {
-      if (attrs.id) element.id = 'epub-' + attrs.id
+      if (attrs.id) element.id = prefix + attrs.id
       if (attrs.lang) element.lang = attrs.lang
       if (attrs.dir) element.dir = attrs.dir
+      if (attrs.title) element.title = attrs.title
       parent.append(element)
     }
     const target = element ?? parent
@@ -110,6 +143,14 @@ function render(body: XmlNode, starts: Map<string, number>) {
   }
 
   const content = document.createDocumentFragment()
+  if (note) {
+    const wrapper = document.createElement('div')
+    wrapper.lang = body.attrs.lang ?? 'und'
+    wrapper.dir = body.attrs.dir ?? 'ltr'
+    content.append(wrapper)
+    append(wrapper, body)
+    return content
+  }
   append(content, body)
   return content
 }
@@ -121,6 +162,7 @@ export interface ImportedBook extends Book {
 
 function reader(catalog: Catalog, session: EpubSession): ImportedBook {
   const starts = new Map<string, number>()
+  const notes = new Set(catalog.notes)
   const cache = new Map<number, DocumentFragment>()
   for (const [i, chapter] of catalog.chapters.entries()) {
     if (!starts.has(chapter.path)) starts.set(chapter.path, i)
@@ -140,9 +182,15 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
     const chapter = catalog.chapters[result.index]
     if (!chapter || chapter.path !== catalog.chapters[index]?.path) throw new Error('Invalid chapter destination.')
     if (result.title) chapter.title = result.title
+    if (result.siblings) {
+      for (const [offset, title] of result.siblings.titles.entries()) {
+        const sibling = catalog.chapters[result.siblings.start + offset]
+        if (title && sibling?.path === chapter.path) sibling.title = title
+      }
+    }
     chapter.lang = result.body.attrs.lang ?? 'und'
     chapter.dir = result.body.attrs.dir ?? 'ltr'
-    const content = render(result.body, starts)
+    const content = render(result.body, starts, notes)
     cache.delete(result.index)
     cache.set(result.index, content)
     // Keep the last two source fragments. No image bytes or URLs enter the cache.
@@ -155,6 +203,12 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
     ...catalog,
     async read(index, signal) { return (await load(index, signal)).content },
     resolve: load,
+    async note(path, signal) {
+      const result = await session.request({ note: path }, signal)
+      signal.throwIfAborted()
+      if (!isNode(result)) throw new Error('Folio could not read this note.')
+      return render(result, starts, notes, true)
+    },
     async image(path, signal) {
       const result = await session.request({ image: path }, signal)
       return result instanceof Blob && result.size <= MAX_IMAGE_BYTES

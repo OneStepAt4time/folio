@@ -21,6 +21,7 @@ export interface PublicationMetadata {
 export interface Catalog extends PublicationMetadata {
   fingerprint: string
   warnings: string[]
+  notes: string[]
   cover?: Blob
   chapters: { title: string; path: string; lang?: string; dir?: string }[]
 }
@@ -29,6 +30,7 @@ export interface ChapterData {
   index: number
   title: string
   body: XmlNode
+  siblings?: { start: number; titles: string[] }
 }
 
 function* elements(node: XmlNode, tag: string): Generator<XmlNode, undefined> {
@@ -125,14 +127,22 @@ async function navigation(archive: Archive, warnings: Set<string>, nav?: string,
 function sections(body: XmlNode, titles?: Map<string, string>) {
   const title = titles?.values().next().value
   if (!titles || titles.size < 2) return [{ body, title }]
-  const parts = Array.from(titles.values(), (name): { title: string; body: XmlNode } => ({
-    title: name, body: { tag: 'body', attrs: { ...body.attrs }, children: [] },
-  }))
-  const positions = new Map(Array.from(titles.keys(), (key, index) => [key, index]))
+  // Keep the chapter count stable without eagerly reading later documents.
+  // An unlabelled preface belongs with the first named section. A whole-file
+  // navigation entry, when present, gives the preface its own section.
+  const parts = Array.from(titles.keys(), (): { title: string; body: XmlNode } => {
+    const attrs = { ...body.attrs }
+    delete attrs.id
+    return { title: '', body: { tag: 'body', attrs, children: [] } }
+  })
+  const pending = new Map(titles)
   const opening = parts[0]
   if (!opening) invalid()
   opening.body.attrs = body.attrs
-  let index = 0
+  opening.title = pending.get('') ?? pending.get(body.attrs.id ?? '') ?? ''
+  pending.delete('')
+  if (body.attrs.id) pending.delete(body.attrs.id)
+  let index = opening.title ? 1 : 0
   let stack = [opening.body]
   let copies = 0
   function visit(parent: XmlNode) {
@@ -141,20 +151,24 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
         stack.at(-1)?.children.push(child)
         continue
       }
-      const at = child.attrs.id ? positions.get(child.attrs.id) : undefined
-      if (at !== undefined && at > index) {
-        const part = parts[at]
+      const id = child.attrs.id
+      const name = id ? pending.get(id) : undefined
+      if (id && name) {
+        pending.delete(id)
+        const part = parts[index++]
         if (!part) invalid()
-        index = at
-        const ancestors = stack.slice(1)
-        stack = [part.body]
-        for (const node of ancestors) {
-          if (++copies > MAX_XML_NODES) invalid()
-          const attrs = { ...node.attrs }
-          delete attrs.id
-          const wrapper: XmlNode = { tag: node.tag, attrs, children: [] }
-          stack.at(-1)?.children.push(wrapper)
-          stack.push(wrapper)
+        part.title = name
+        if (part !== opening) {
+          const ancestors = stack.slice(1)
+          stack = [part.body]
+          for (const node of ancestors) {
+            if (++copies > MAX_XML_NODES) invalid()
+            const attrs = { ...node.attrs }
+            delete attrs.id
+            const wrapper: XmlNode = { tag: node.tag, attrs, children: [] }
+            stack.at(-1)?.children.push(wrapper)
+            stack.push(wrapper)
+          }
         }
       }
       const element: XmlNode = { tag: child.tag, attrs: child.attrs, children: [] }
@@ -169,7 +183,8 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
 }
 
 const omit = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'noscript',
-  'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc'])
+  'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc',
+  'map', 'area', 'dialog', 'math', 'annotation', 'metadata', 'defs', 'symbol', 'foreignobject', 'foreign'])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
 
 function language(tag?: string) {
@@ -237,31 +252,69 @@ function describe(pkg: XmlNode, metadata: XmlNode): PublicationMetadata {
   return result
 }
 
-// Emit a data tree. No source attribute, style or URL is copied wholesale.
-// In particular, SVG wrappers contribute their raster <image> only.
-function content(node: XmlNode, path: string, localImage: (key: string) => boolean): XmlNode {
+function bounded(value: string | undefined, max: number) {
+  return value && /^\d{1,5}$/u.test(value) && Number(value) > 0 && Number(value) <= max
+}
+
+function webAddress(href?: string) {
+  if (!href || href.length > 4096 || !/^https?:\/\//iu.test(href) || /[\\\p{Cc}\p{Cf}]/u.test(href)) return
+  try {
+    const url = new URL(href)
+    if (url.username || url.password || url.href.length > 4096) return
+    return url.href
+  } catch {
+    return undefined
+  }
+}
+
+// Retain only validated semantics. Details are always expanded, so hidden
+// descendants cannot be indexed without being readable on the page.
+function content(node: XmlNode, path: string, localImage: (key: string) => boolean, graphic = false): XmlNode {
   const source = node.attrs
   const attrs: Record<string, string> = {}
   const children: XmlNode['children'] = []
-  const tag = node.tag === 'image' ? 'img' : node.tag
+  const tag = node.tag === 'image' ? 'img'
+    : node.tag === 'details' ? 'section' : node.tag === 'summary' ? 'strong' : node.tag
   languageAttributes(source, attrs)
+  if (source.title) attrs.title = source.title.slice(0, 512)
   const id = source.id ?? source['xml:id'] ?? (tag === 'a' ? source.name : undefined)
   if (id && id.length <= 2048) attrs.id = id
-  if (tag === 'img') {
+  if (tag === 'th' || tag === 'td') {
+    for (const name of ['colspan', 'rowspan']) {
+      const value = source[name]
+      if (value && bounded(value, 100)) attrs[name] = value
+    }
+    if (tag === 'th' && source.scope && /^(?:row|col|rowgroup|colgroup)$/u.test(source.scope)) attrs.scope = source.scope
+    if (source.headers && source.headers.length <= 2048) {
+      const ids = source.headers.trim().split(/\s+/u)
+      if (ids.length <= 64 && ids[0]) attrs.headers = ids.map(id => 'epub-' + id).join(' ')
+    }
+  } else if (tag === 'img') {
     const ref = resolveRef(path, source.src ?? source['xlink:href'] ?? source.href)
     if (ref && localImage(ref.path)) attrs.image = ref.path
     attrs.alt = source.alt?.slice(0, 1024) ?? ''
+    if (source.width && source.height && bounded(source.width, 16_384) && bounded(source.height, 16_384)
+      && Number(source.width) * Number(source.height) <= 24_000_000) {
+      attrs.width = source.width
+      attrs.height = source.height
+    }
   } else if (tag === 'a') {
     const ref = resolveRef(path, source.href)
     if (ref) {
       attrs.path = ref.path
       attrs.fragment = ref.fragment
+    } else {
+      const external = webAddress(source.href)
+      if (external) attrs.external = external
     }
   }
+  const inSvg = graphic || tag === 'svg'
   for (const child of node.children) {
-    if (typeof child === 'string') children.push(child)
-    else if (!omit.has(child.tag) && child.attrs.hidden === undefined) {
-      children.push(content(child, path, localImage))
+    if (typeof child === 'string') {
+      if (!inSvg) children.push(child)
+    } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
+      if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
+      children.push(content(child, path, localImage, inSvg))
     }
   }
   return { tag, attrs, children }
@@ -371,6 +424,9 @@ async function publication(archive: Archive) {
   const chapters: Catalog['chapters'] = []
   const sources: SpineItem[] = []
   const seen = new Set<string>()
+  const notes = new Set<string>()
+  let missing = 0
+  let legacyCompatible = true
   const localImage = (key: string) => {
     if (archive.hasImage(key) && imageMime.has(key)) return true
     warnings.add('Some illustrations are unavailable.')
@@ -384,15 +440,18 @@ async function publication(archive: Archive) {
     if (previous?.path === item.path) return previous.parts
     previous = undefined
     const doc = await archive.document(item.path)
-    const body = content(first(doc, 'body') ?? invalid(), item.path, localImage)
+    const raw = first(doc, 'body') ?? invalid()
+    if (raw.attrs.hidden !== undefined || raw.attrs['aria-hidden'] === 'true') invalid()
+    const body = content(raw, item.path, localImage)
     const inherited = { ...defaults }
     languageAttributes(first(doc, 'html')?.attrs ?? {}, inherited)
     body.attrs = { ...inherited, ...body.attrs }
     const parts = sections(body, item.titles)
+    const fallback = label(first(doc, 'title'))
     for (const part of parts) {
       if (!part.title) {
         const heading = first(part.body, 'h1') ?? first(part.body, 'h2') ?? first(part.body, 'h3')
-        part.title = label(heading) || label(first(doc, 'title'))
+        part.title = label(heading) || fallback
       }
     }
     if (parts.length > 1 || !chapters.length) previous = { path: item.path, parts }
@@ -403,10 +462,22 @@ async function publication(archive: Archive) {
   let openingIsCover = false
   for (const { attrs } of elements(spine, 'itemref')) {
     const path = items.get(attrs.idref ?? '')
-    if (!path || path === nav || !docs.has(path) || seen.has(path)) continue
+    if (path && path === nav) continue
+    if (!path || !docs.has(path) || !archive.has(path)) {
+      missing++
+      legacyCompatible = false
+      continue
+    }
+    if (attrs.linear?.trim().toLowerCase() === 'no') {
+      notes.add(path)
+      legacyCompatible = false
+      continue
+    }
+    if (seen.has(path)) legacyCompatible = false
     seen.add(path)
     const item = { path, start: chapters.length, titles: titles.get(path) }
-    const names = Array.from(item.titles?.values() ?? [])
+    let names = Array.from(item.titles?.values() ?? [])
+    if (names.length > 1) legacyCompatible = false
     // Inspect only the opening page to recognize an image-only cover or
     // empty front matter. Later documents are left compressed in the file.
     if (!chapters.length) {
@@ -421,7 +492,11 @@ async function publication(archive: Archive) {
           openingIsCover = true
         }
       }
-      if (!names.length) names.push(opening.title ?? '')
+      names = parts.map(part => part.title ?? '')
+    } else if (names.length > 1) {
+      // The order of nested anchors can differ from the TOC order. Use
+      // neutral placeholders until that document is actually requested.
+      names.fill('')
     }
     if (!names.length) names.push('')
     for (const name of names) {
@@ -432,10 +507,15 @@ async function publication(archive: Archive) {
   }
   if (!chapters.length) throw new BookError('No readable chapters found. Choose a reflowable EPUB.')
 
+  if (missing) warnings.add(missing === 1 ? '1 reading order entry is missing or unsupported.'
+    : `${missing} reading order entries are missing or unsupported.`)
+  for (const path of seen) notes.delete(path)
   const catalog: Catalog = {
     ...description,
     fingerprint: archive.fingerprint,
     warnings: Array.from(warnings),
+    notes: Array.from(notes),
+    legacyCompatible,
     chapters,
   }
   const coverMime = coverPath && imageMime.get(coverPath)
@@ -472,7 +552,17 @@ async function publication(archive: Archive) {
     }
     const part = parts[at]
     if (!part?.body.children.length) throw new BookError('This chapter is missing. Choose another chapter from Contents.')
-    return { index: item.start + at, title: part.title ?? '', body: part.body }
+    const result: ChapterData = { index: item.start + at, title: part.title ?? '', body: part.body }
+    if (parts.length > 1) {
+      result.siblings = { start: item.start, titles: parts.map(part => part.title ?? '') }
+    }
+    return result
+  }
+
+  async function note(path: string) {
+    if (!notes.has(path)) invalid()
+    const parts = await load({ path, start: 0, titles: undefined })
+    return parts[0]?.body ?? invalid()
   }
 
   async function image(path: string) {
@@ -480,7 +570,7 @@ async function publication(archive: Archive) {
     if (!mime) invalid()
     return picture(archive, path, mime, 1920)
   }
-  return { catalog, chapter, image }
+  return { catalog, chapter, image, note }
 }
 
 function containsId(node: XmlNode, id: string): boolean {
@@ -501,6 +591,7 @@ async function respond(request: unknown) {
     return current.chapter(request.chapter, fragment)
   }
   if ('image' in request && typeof request.image === 'string') return current.image(request.image)
+  if ('note' in request && typeof request.note === 'string') return current.note(request.note)
   invalid()
 }
 

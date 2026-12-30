@@ -1,6 +1,7 @@
 import './style.css'
 import './panels.css'
 import type { Book } from './epub'
+import { initReferences } from './epub-references'
 import { SessionError } from './epub-session'
 import { example } from './example'
 import sampleCover from './cover.webp'
@@ -193,6 +194,7 @@ const resetSearch = initSearch(() => book, (chapter, offset, length) => {
 })
 initLibrary(sample, display)
 initNavigation(turn, turnTo)
+initReferences(article, () => book, (chapter, fragment) => openChapter(chapter, 0, fragment))
 el('index').onclick = () => showContents(true)
 el('saved').onclick = () => {
   showContents(false)

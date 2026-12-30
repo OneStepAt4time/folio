@@ -1,0 +1,25 @@
+:is(#content, .reference-body) button:is([data-note], [data-external]) {
+  display: inline;
+  min-width: 0;
+  min-height: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
+button[data-external]::after { content: ' ↗'; font-family: var(--sans) }
+.reference-body { overflow: auto; overflow-wrap: anywhere; padding: 0.25rem }
+.reference-body p { color: var(--ink); font-size: 1rem; margin-block-end: 1rem }
+.reference-body img { max-width: 100%; height: auto }
+.reference-body a { color: var(--accent) }
+.reference-body input {
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  border-radius: var(--curve);
+  margin-block-end: 1rem;
+  font-size: 1rem;
+}
