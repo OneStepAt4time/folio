@@ -124,7 +124,7 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
       if (match) CSS.highlights.set('found', new Highlight(match))
     }
   }
-  selectChapter(chapter, section.title)
+  selectChapter(chapter)
   document.title = `${section.title} · ${book.title} — Folio`
   if (!restore) reader.focus({ preventScroll: true })
 }
