@@ -1,4 +1,22 @@
 import EpubWorker from './epub-worker?worker&inline'
+import { MiB } from './epub-limits'
+
+async function sendRange(port: MessagePort, file: File | undefined, request: unknown) {
+  try {
+    if (!file || !request || typeof request !== 'object' ||
+      !('offset' in request) || !('length' in request)) throw new Error()
+    const { offset, length } = request
+    if (typeof offset !== 'number' || typeof length !== 'number' ||
+      !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
+      offset < 0 || length < 0 || length > 4 * MiB || offset > file.size - length) throw new Error()
+    const bytes = await file.slice(offset, offset + length).arrayBuffer()
+    port.postMessage(bytes, [bytes])
+  } catch {
+    port.postMessage(null)
+  } finally {
+    port.close()
+  }
+}
 
 type Request = File | { chapter: number; fragment?: string } | { image: string }
 
@@ -15,9 +33,11 @@ export class EpubSession {
   private pending = Promise.resolve()
   private stop: ((error: Error) => void) | undefined
   private closed = false
+  private file: File | undefined
 
   close = () => {
     this.closed = true
+    this.file = undefined
     this.worker.terminate()
     this.stop?.(new SessionError('This book is closed. Reopen it from the library.'))
   }
@@ -37,6 +57,7 @@ export class EpubSession {
 
   private async exchange(input: Request) {
     const worker = this.worker
+    if (input instanceof File) this.file = input
     const timeout = window.setTimeout(() => {
       this.stop?.(new SessionError('Reading took too long. Reopen the book and try another chapter.'))
       this.close()
@@ -48,7 +69,11 @@ export class EpubSession {
           reject(new SessionError('Folio could not read this book. Try reopening it.'))
           this.close()
         }
-        worker.onmessage = ({ data }: MessageEvent<unknown>) => {
+        worker.onmessage = ({ data, ports }: MessageEvent<unknown>) => {
+          if (ports[0]) {
+            void sendRange(ports[0], this.file, data)
+            return
+          }
           if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') {
             reject(new Error(data.error))
           } else resolve(data)
