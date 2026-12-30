@@ -40,7 +40,9 @@ export const png = Buffer.from(
 )
 
 /** Both the manifest and ZIP list B before A. Only the spine gives the reading order. */
-export async function makeEpub(version: 2 | 3, { includeExtras = false, firstBody = '' } = {}) {
+export async function makeEpub(version: 2 | 3, {
+  includeExtras = false, firstBody = '', title = 'Wind &amp; Sea', author = 'Léna Reed', firstChapter = 'Setting Sail',
+} = {}) {
   const zip = new ZipWriter(new Uint8ArrayWriter(), {
     useWebWorkers: false,
     extendedTimestamp: false,
@@ -54,8 +56,8 @@ export async function makeEpub(version: 2 | 3, { includeExtras = false, firstBod
   await add('Book/main.opf', `<package version="${version}.0" unique-identifier="uid"
       xmlns="http://www.idpf.org/2007/opf">
     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-      <dc:title>Wind &amp; Sea</dc:title>
-      <dc:creator>Léna Reed</dc:creator>
+      <dc:title>${title}</dc:title>
+      <dc:creator>${author}</dc:creator>
       <dc:identifier id="uid">urn:example:wind-and-sea</dc:identifier>
       <dc:language>en</dc:language>
       ${version === 3 ? '<meta property="dcterms:modified">2024-01-01T00:00:00Z</meta>' : ''}
@@ -72,7 +74,7 @@ export async function makeEpub(version: 2 | 3, { includeExtras = false, firstBod
       <itemref idref="a"/><itemref idref="b"/>
     </spine>
   </package>`)
-  if (version === 3) await add('Book/Toc/nav.xhtml', nav)
+  if (version === 3) await add('Book/Toc/nav.xhtml', nav.replace('Setting Sail', firstChapter))
   else await add('Book/Toc/toc.ncx', ncx)
   await add('Book/Text/b.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml">
     <head><title>II</title></head>

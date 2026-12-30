@@ -64,7 +64,7 @@ export function preferences() {
     const layout = 'layout' in saved && saved.layout === 'scroll' ? 'scroll' : 'pages'
     return { layout, theme: saved.theme, font: saved.font, leading: saved.leading, size: saved.size }
   }
-  return { ...defaults }
+  return { ...defaults, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'paper' }
 }
 
 /** Validate the position and each bookmark independently to salvage valid marks. */

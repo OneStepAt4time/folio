@@ -66,11 +66,19 @@ export function initControls() {
     if (button.hasAttribute('data-close')) button.onclick = () => button.closest('dialog')?.close()
   }
   for (const dialog of document.querySelectorAll('dialog')) {
-    dialog.onclick = event => {
-      if (event.target !== dialog) return
+    let press: number | undefined
+    const outside = (event: PointerEvent) => {
       const rect = dialog.getBoundingClientRect()
-      if (event.clientX < rect.left || event.clientX > rect.right
-        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
+      return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom)
+    }
+    dialog.onpointerdown = event => {
+      press = event.isPrimary && event.button === 0 && outside(event) ? event.pointerId : undefined
+    }
+    dialog.onpointercancel = () => { press = undefined }
+    dialog.onpointerup = event => {
+      if (press === event.pointerId && outside(event)) dialog.close()
+      press = undefined
     }
   }
 
@@ -96,6 +104,8 @@ export function initAppearance(reflow: () => void) {
   const leading = el('leading', HTMLSelectElement)
   function apply(save = true) {
     document.documentElement.dataset.theme = prefs.theme
+    const chrome = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (chrome) chrome.content = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim()
     const reader = el('reader')
     reader.dataset.layout = prefs.layout
     layout.value = prefs.layout
@@ -119,6 +129,7 @@ export function initAppearance(reflow: () => void) {
   leading.onchange = () => { prefs.leading = leading.value; apply() }
   el('reset').onclick = () => { prefs = { ...defaults }; apply() }
   apply(false)
+  document.addEventListener('folio-preferences', () => { prefs = preferences(); apply(false); reflow() })
 }
 
 export function initPanel() {
@@ -154,7 +165,8 @@ export function initPanel() {
     if (narrow.matches) drawer.showModal()
     else collapsed = !collapsed
     update()
-    aside.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+    if (narrow.matches) aside.scrollTop = 0
+    else aside.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
   }
   el('close-drawer').onclick = () => drawer.close()
   drawer.onclose = update

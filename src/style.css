@@ -67,7 +67,11 @@
   --curve: 0.6rem;
   --small: 0.875rem;
   --shadow: 0 12px 48px #30261521, 0 3px 8px #30261509;
-  --control: 2.5rem;
+  --control: 2.75rem;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   --cta: #b64a23;
   --on-cta: #fff;
   --mark: #ffe0a2;
@@ -81,6 +85,7 @@ body {
   background: var(--paper);
   height: 100vh;
   height: 100dvh;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   display: grid;
   grid-template: var(--bar) minmax(0, 1fr) / var(--rail) minmax(0, 1fr);
   overflow: hidden;
@@ -157,10 +162,12 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
 
 /* Book and navigation */
 #sidebar {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
   background: var(--panel);
   border-right: 1px solid var(--edge);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scroll-padding-block-start: 3.75rem;
   min-height: 0;
   height: 100%;
 }
@@ -173,6 +180,7 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   padding: 1.875rem 1.5rem 1.5rem;
   overflow-wrap: anywhere;
 }
+.book-info > div { min-width: 0 }
 .cover {
   display: grid;
   place-items: center;
@@ -192,12 +200,14 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   letter-spacing: -0.02em;
   font-weight: 700;
   line-height: 1.35;
-  overflow: auto;
-  max-height: 6.75em;
 }
-#author { font-size: var(--small); color: var(--subtle); margin-block-start: 0.5rem; max-height: 3em; overflow: auto }
+#author { font-size: var(--small); color: var(--subtle); margin-block-start: 0.5rem }
 #close-drawer { display: none }
 .tabs {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--panel);
+  z-index: 1;
   display: flex;
   border-bottom: 1px solid var(--edge);
   padding-inline: 1.25rem;
@@ -222,7 +232,8 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   inset: auto 0 -1px;
   background: var(--brand);
 }
-#chapters, #marks, .scroll-list {
+#chapters, #marks { padding: 1rem }
+.scroll-list {
   padding: 1rem;
   overflow-y: auto;
   min-height: 0;
@@ -230,7 +241,7 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   scrollbar-color: transparent transparent;
   overscroll-behavior: contain;
 }
-:is(#chapters, #marks, .scroll-list):is(:hover, :focus-within) { scrollbar-color: var(--line) transparent }
+.scroll-list:is(:hover, :focus-within) { scrollbar-color: var(--line) transparent }
 #chapters button {
   width: 100%;
   display: flex;
@@ -249,7 +260,7 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   font-variant-numeric: tabular-nums;
   color: var(--subtle);
 }
-#chapters span + span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#chapters span + span { min-width: 0; overflow-wrap: anywhere }
 #chapters button[aria-current] { color: var(--accent); background: var(--tint); font-weight: 680 }
 #chapters [aria-current] span:first-child { color: inherit; font-weight: 650 }
 #chapters svg { width: 1.0625rem; margin-inline-start: auto }
@@ -392,7 +403,7 @@ footer {
 #progress {
   flex: 1;
   appearance: none;
-  height: 2rem;
+  height: var(--control);
   border-radius: 0;
   cursor: pointer;
   background: linear-gradient(to right, var(--brand) var(--progress), var(--edge) var(--progress)) center / 100% 4px no-repeat;

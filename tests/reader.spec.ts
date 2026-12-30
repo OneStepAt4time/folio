@@ -111,7 +111,7 @@ test('removing a book clears its saved position even when the file is opened aga
 
   await button(page, 'Library').click()
   await button(page, 'Remove Wind & Sea').click()
-  await expect(page.getByRole('dialog', { name: 'Remove book?' })).toBeVisible()
+  await expect(page.getByRole('alertdialog', { name: 'Remove book?' })).toBeVisible()
   await button(page, 'Remove book').click()
   await expect(page.getByRole('heading', { name: 'Around the World in Eighty Days' })).toBeVisible()
 
