@@ -173,6 +173,7 @@ function display(key: string, selected: Book) {
   state = readingState(id, book.chapters.length)
   article.classList.toggle('sample', id === sampleId)
   el('book-title').textContent = book.title
+  el('reader-title').textContent = 'Reading ' + book.title
   el('author').textContent = book.author
   setCover(el('cover'), id === sampleId ? sampleCover : coverUrl)
   el('query', HTMLInputElement).value = ''

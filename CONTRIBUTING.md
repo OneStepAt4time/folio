@@ -17,6 +17,7 @@ Open the loopback URL printed by Vite. Choose **Open EPUB** to test a local book
 
 ```sh
 npm run lint
+npm run check:package
 npm test
 ```
 
@@ -29,6 +30,20 @@ The suite uses a real browser because text layout, worker startup, storage and o
 | `npm run build` | Generate `dist/index.html` without starting a browser. |
 | `npm run preview` | Serve the last build on the loopback interface. |
 | `npm run screenshots` | Rebuild and capture the light and dark README images in a clean browser profile. |
+
+## Browser checks
+
+The **Offline reader** workflow runs on every pull request to main and again after integration. To repeat the matrix in a POSIX shell, run the following from the repository root after installing the dependencies.
+
+```sh
+npx --no-install playwright install --with-deps chromium firefox webkit
+npm run build
+FOLIO_MATRIX=1 npx --no-install playwright test --workers=2
+```
+
+On Windows use `$env:FOLIO_MATRIX = '1'` in PowerShell before starting Playwright. Chromium runs the whole suite. Firefox, WebKit and two emulated touch profiles exercise a smaller journey from a local file and an intercepted HTTPS origin. Reading takes place offline. WebKit uses a disposable disk profile so it can store browser-managed book files. Emulation does not establish support on physical phones.
+
+The bundle test measures the HTML after sealing. Its 1,100,000-byte budget leaves about 10% above the original progressive reader for accessibility and library features. Review changes to the budget separately from code growth. The UI tests also run axe and compare theme screenshots on Linux with Playwright's pinned Chromium. Inspect differences before intentionally updating a baseline with `--update-snapshots`. Use the failure artifact and `npx playwright show-trace path/to/trace.zip` to investigate. Never attach a trace of a personal book.
 
 Read [How Folio works](docs/architecture.md) if you are changing the parser, navigation, storage or packaging.
 

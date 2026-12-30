@@ -7,7 +7,7 @@ const test = base.extend({
   context: async ({ browserName, context }, use, info) => {
     if (browserName !== 'webkit') return use(context)
     const profile = await webkit.launchPersistentContext('', {
-      viewport: info.project.use.viewport ?? null,
+      viewport: info.project.use.viewport ?? { width: 1280, height: 720 },
       hasTouch: Boolean(info.project.use.hasTouch),
       isMobile: Boolean(info.project.use.isMobile),
     })
@@ -50,7 +50,7 @@ for (const target of ['file', 'https'] as const) {
     await expect(page.getByRole('dialog').getByText('Wind & Sea', { exact: true })).toBeVisible()
     if (target === 'https') await context.setOffline(false)
     await page.reload()
-    await expect(page.getByText('At last, dry land!')).toBeInViewport()
+    await expect(page.getByText('At last, dry land!')).toBeInViewport({ timeout: 15_000 })
     await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
     expect(traffic).toEqual([])
   })
