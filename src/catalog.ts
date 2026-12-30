@@ -1,0 +1,223 @@
+import { lookup, transaction } from './database'
+import { forget, guard, isFileId, legacy, remember, sampleId } from './storage'
+
+export interface Entry {
+  id: string
+  title: string
+  author: string
+  fingerprint?: string
+  added?: number
+  opened?: number
+}
+
+const chunkBytes = 4 * 1024 * 1024
+
+function chunkRange(id: string, batch?: string) {
+  const prefix = batch ? [id, batch] : [id]
+  return IDBKeyRange.bound(prefix, [...prefix, []])
+}
+
+// Closing a tab can interrupt a multi-transaction save. Never collect a
+// published batch or an active save in another tab.
+async function reclaimInterruptedSaves() {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  await transaction('readwrite', q => {
+    const files = q.store('files')
+    q.on(files.openCursor(chunkRange('pending')), row => {
+      if (!row) return
+      const key = row.key
+      if (typeof row.value === 'number' && row.value < cutoff && Array.isArray(key)
+        && isFileId(key[1]) && typeof key[2] === 'string') {
+        const id = key[1]
+        const batch = key[2]
+        q.get('files', id, published => {
+          if (!isManifest(published) || published.batch !== batch) files.delete(chunkRange(id, batch))
+        })
+        row.delete()
+      }
+      row.continue()
+    })
+  })
+}
+
+export async function putBook(entry: Entry, file: File, epoch: number, signal: AbortSignal,
+  progress: (percent: number) => void, cover?: Blob) {
+  const { id } = entry
+  const batch = crypto.randomUUID()
+  const pending = ['pending', id, batch]
+  await reclaimInterruptedSaves()
+  try {
+    for (let offset = 0; offset < file.size; offset += chunkBytes) {
+      signal.throwIfAborted()
+      const bytes = await file.slice(offset, offset + chunkBytes).arrayBuffer()
+      const chunk = new Blob([bytes])
+      await transaction('readwrite', q => guard(q, id, epoch, () => {
+        q.store('files').put(Date.now(), pending)
+        q.store('files').put(chunk, [id, batch, offset])
+      }), signal)
+      progress(Math.floor((offset + chunk.size) / file.size * 100))
+    }
+    await transaction('readwrite', q => guard(q, id, epoch, () => {
+      const files = q.store('files')
+      files.delete(pending)
+      q.get('files', id, old => {
+        if (old !== undefined) {
+          // A competing import published first. Never overwrite another
+          // book just because its ZIP directory fingerprint is the same.
+          throw new DOMException('Already saved', 'ConstraintError')
+        }
+        const now = Date.now()
+        q.store('books').add({ ...entry, opened: now, added: now }, id)
+        if (cover) q.store('covers').put(cover, id)
+        files.put({ batch, size: file.size }, id)
+        q.store('settings').put(id, 'current')
+      })
+    }), signal)
+    if (signal.aborted) {
+      await deleteBook(id, batch)
+      signal.throwIfAborted()
+    }
+    clearLegacyCurrent()
+  } catch (error) {
+    await transaction('readwrite', q => {
+      q.store('files').delete(pending)
+      q.store('files').delete(chunkRange(id, batch))
+    })
+    throw error
+  }
+}
+
+function isManifest(value: unknown): value is { batch: string; size: number } {
+  return !!value && typeof value === 'object'
+    && 'batch' in value && typeof value.batch === 'string' && /^[a-f0-9-]{36}$/.test(value.batch)
+    && 'size' in value && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0
+}
+
+function clearLegacyCurrent() {
+  if (legacy('current') !== null) remember('current', null)
+}
+
+export async function selectBook(id: string, epoch: number, signal: AbortSignal) {
+  await transaction('readwrite', q => guard(q, id, epoch, () => {
+    if (id !== sampleId) q.get('books', id, entry => {
+      if (!isEntry(id, entry)) throw new MissingBook()
+      q.store('books').put({ ...entry, opened: Date.now() }, id)
+    })
+    q.store('settings').put(id, 'current')
+  }), signal)
+  clearLegacyCurrent()
+}
+
+export async function repairCurrent(id: string) {
+  await transaction('readwrite', q => {
+    q.get('settings', 'current', current => {
+      if ((current ?? legacy('current')) === id) q.store('settings').put(sampleId, 'current')
+    })
+  })
+  if (legacy('current') === id) remember('current', null)
+}
+
+export async function deleteBook(id: string, onlyBatch?: string) {
+  let epoch = 0
+  await transaction('readwrite', q => {
+    q.get('files', id, value => {
+      if (onlyBatch && (!isManifest(value) || value.batch !== onlyBatch)) return
+      q.get('settings', 'generation', generation => {
+        epoch = typeof generation === 'number' ? generation + 1 : 1
+        q.store('settings').put(epoch, 'generation')
+        q.store('settings').put(epoch, ['deleted', id])
+      })
+      q.get('settings', 'current', current => {
+        if ((current ?? legacy('current')) === id) q.store('settings').put(sampleId, 'current')
+      })
+      for (const name of ['books', 'covers', 'files', 'reading', 'recovery'] as const) q.store(name).delete(id)
+      q.store('files').delete(chunkRange(id))
+      q.store('files').delete(chunkRange('pending', id))
+    })
+  })
+  if (epoch) {
+    if (legacy('current') === id) remember('current', null)
+    if (legacy(id) !== null) remember(id, null)
+    forget(id, epoch)
+  }
+}
+
+export function isEntry(key: unknown, value: unknown): value is Entry {
+  return isFileId(key) && !!value && typeof value === 'object'
+    && 'id' in value && value.id === key
+    && (!('fingerprint' in value) || isFileId(value.fingerprint))
+    && 'title' in value && typeof value.title === 'string'
+    && 'author' in value && typeof value.author === 'string'
+    && (!('opened' in value) || typeof value.opened === 'number')
+    && (!('added' in value) || typeof value.added === 'number')
+}
+
+export async function listBooks() {
+  const entries: Entry[] = []
+  await transaction('readonly', q => {
+    q.on(q.store('books').openCursor(), row => {
+      if (!row) return
+      const value: unknown = row.value
+      if (isEntry(row.key, value)) entries.push(value)
+      row.continue()
+    })
+  })
+  return entries
+}
+
+export class MissingBook extends Error {
+  constructor() { super('This book is missing from your library. Open the EPUB again.') }
+}
+
+export async function getFile(id: string) {
+  const record = await lookup('files', id)
+  if (record instanceof Blob) return new File([record], 'book.epub', { type: 'application/epub+zip' })
+  if (isManifest(record)) {
+    const chunks: Blob[] = []
+    let size = 0
+    await transaction('readonly', q => {
+      q.on(q.store('files').openCursor(chunkRange(id, record.batch)), row => {
+        if (!row) return
+        const part: unknown = row.value
+        if (!Array.isArray(row.key) || row.key[2] !== size || !(part instanceof Blob)
+          || part.size !== Math.min(record.size - size, chunkBytes)) throw new MissingBook()
+        chunks.push(part)
+        size += part.size
+        row.continue()
+      })
+    })
+    if (size === record.size) return new File(chunks, 'book.epub', { type: 'application/epub+zip' })
+  }
+  throw new MissingBook()
+}
+/** Only reimports need byte comparison. Never allocate a whole file or
+ * overwrite another book on the strength of ZIP checksums alone. */
+async function sameFile(a: File, b: File, signal: AbortSignal) {
+  if (a.size !== b.size) return false
+  const block = 1024 * 1024
+  for (let offset = 0; offset < a.size; offset += block) {
+    signal.throwIfAborted()
+    const left = new Uint8Array(await a.slice(offset, offset + block).arrayBuffer())
+    const right = new Uint8Array(await b.slice(offset, offset + block).arrayBuffer())
+    if (left.length !== right.length) return false
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+/** Older catalog entries use whole-file IDs. Match those by title and
+ * author first so their existing progress survives an upgrade or rename. */
+export async function identify(file: File, book: { title: string; author: string; fingerprint: string }, signal: AbortSignal) {
+  const entries = await listBooks().catch(() => [])
+  for (const entry of entries) {
+    signal.throwIfAborted()
+    const candidate = entry.fingerprint ? entry.fingerprint === book.fingerprint
+      : entry.title === book.title && entry.author === book.author
+    if (!candidate) continue
+    const saved = await getFile(entry.id).catch(() => undefined)
+    if (saved && await sameFile(file, saved, signal)) return { id: entry.id, stored: true }
+  }
+  if (!entries.some(entry => entry.id === book.fingerprint)) return { id: book.fingerprint, stored: false }
+  const id = crypto.getRandomValues(new Uint8Array(32))
+  return { id: Array.from(id, byte => byte.toString(16).padStart(2, '0')).join(''), stored: false }
+}

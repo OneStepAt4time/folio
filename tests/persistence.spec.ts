@@ -32,9 +32,9 @@ test('removing a book while its worker is opening it cannot restore it as curren
   await page.locator('#file').setInputFiles(await makeEpub(3))
   await returnToSample(page)
   await page.evaluate(() => {
-    const post = Worker.prototype.postMessage
+    const post = Reflect.get(Worker.prototype, 'postMessage')
     Worker.prototype.postMessage = function (message: unknown) {
-      if (!(message instanceof File)) return post.call(this, message)
+      if (!(message instanceof File)) { post.call(this, message); return }
       document.body.dataset.paused = 'yes'
       document.addEventListener('resume', () => post.call(this, message), { once: true })
     }
@@ -83,8 +83,8 @@ test('a missing current pointer is repaired once, without retrying on the next l
 test('quota failures keep a visible unsaved status and recover on a successful write', async ({ page }) => {
   await open(page)
   await page.evaluate(() => {
-    const set = Storage.prototype.setItem
-    const put = IDBObjectStore.prototype.put
+    const set = Reflect.get(Storage.prototype, 'setItem')
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
     const fail = () => { throw new DOMException('Full', 'QuotaExceededError') }
     Storage.prototype.setItem = fail
     IDBObjectStore.prototype.put = fail
@@ -120,7 +120,7 @@ test('impossible offsets and duplicate bookmarks recover independently of valid 
 test('permission denial during import permits temporary reading with specific advice', async ({ page }) => {
   await open(page)
   await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
     IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
       if (this.name === 'files') throw new DOMException('Denied', 'NotAllowedError')
       return put.call(this, value, key)
@@ -134,7 +134,7 @@ test('permission denial during import permits temporary reading with specific ad
 })
 async function pauseChunk(page: Page) {
   await page.evaluate(() => {
-    const read = Blob.prototype.arrayBuffer
+    const read = Reflect.get(Blob.prototype, 'arrayBuffer')
     Blob.prototype.arrayBuffer = async function () {
       Blob.prototype.arrayBuffer = read
       document.body.dataset.saving = 'yes'

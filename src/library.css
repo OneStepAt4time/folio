@@ -1,0 +1,16 @@
+#storage-state:not(:empty), #import:not([hidden]) {
+  position: fixed;
+  inset: calc(var(--bar) + 0.25rem) 0.5rem auto auto;
+  max-width: min(24rem, 96vw);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--curve);
+  font-size: var(--small);
+  z-index: 3;
+}
+#storage-state { pointer-events: none }
+#import:not([hidden]) { display: flex; align-items: center; gap: 0.5rem }
+#cancel-import { color: var(--accent) }
+#shelf-warning:empty { display: none }

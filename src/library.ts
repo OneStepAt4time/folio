@@ -1,110 +1,156 @@
+import './library.css'
 import { parseEpub, type Book } from './epub'
 import sampleCover from './cover.webp'
 import {
-  deleteBook, getFile, identify, listBooks, putBook, readingState, recent, remember, sampleId, type Entry,
-} from './storage'
+  deleteBook, getFile, identify, listBooks, MissingBook, putBook, repairCurrent, selectBook, type Entry,
+} from './catalog'
+import { storageMessage } from './database'
+import { activate, generation, prepare, recent, Removed, sampleId, status, watchState } from './storage'
 import { el, notify, textElement, setCover, removeButton } from './ui'
 
-/** File slices share the browser's backing store. Neither the reader nor
- * IndexedDB needs a JS buffer containing the original publication. */
-async function loadBook(input: File | string, signal: AbortSignal) {
-  if (!window.isSecureContext || !('subtle' in crypto)) {
-    throw new Error('To import books, open the local HTML file or use Folio over HTTPS.')
-  }
-  const file = typeof input === 'string' ? await getFile(input)
-    : new File([input], 'book.epub', { type: 'application/epub+zip' })
-  const book = await parseEpub(file, signal)
-  signal.addEventListener('abort', book.close, { once: true })
-  try {
-    const { id, stored } = typeof input === 'string' ? { id: input, stored: true } : await identify(file, book, signal)
-    // Resolve the initial chapter before replacing a working book.
-    const { location } = readingState(id, book.chapters.length)
-    await book.read(location.chapter, signal)
-    signal.throwIfAborted()
-    if (stored) return { id, book, saved: Promise.resolve(true) }
-
-    const entry: Entry = { id, title: book.title, author: book.author, fingerprint: book.fingerprint }
-    if (book.cover) entry.cover = book.cover
-    // Let the reader show the first page while the browser persists the file.
-    const saved = putBook(entry, file).then(() => true, () => false)
-    return { id, book, saved }
-  } catch (error) {
-    book.close()
-    throw error
-  } finally {
-    signal.removeEventListener('abort', book.close)
-  }
-}
-
-/** Only the last requested book can replace the current one. */
-export function initLibrary(sample: Book, display: (id: string, book: Book) => void) {
+export function initLibrary(sample: Book, display: (id: string, book: Book) => void,
+  initialId?: string, refresh: (id: string) => void = () => undefined) {
   const file = el('file', HTMLInputElement)
   const shelf = el('shelf', HTMLDialogElement)
   const dialog = el('confirm', HTMLDialogElement)
   const books = el('books')
   const drop = el('drop')
-  const covers: string[] = []
+  const progress = el('import-progress')
+  const panel = el('import')
   let current = sampleId
   let opening: AbortController | undefined
+  let target: string | undefined
+  let previous = sampleId
 
-  function open(input: File | string) {
+  function stop() {
     opening?.abort()
-    shelf.close()
+    opening = undefined
+    target = undefined
+    panel.hidden = true
+  }
+
+  function show(id: string, book: Book) {
+    current = id
+    display(id, book)
+  }
+
+  watchState(refresh, id => {
+    if (target === id) stop()
+    if (current === id) {
+      show(sampleId, sample)
+      if (shelf.open) {
+        shelf.close()
+        el('library').focus()
+      }
+    } else if (shelf.open) renderShelf()
+  })
+
+  async function load(input: File | string, signal: AbortSignal) {
+    const epoch = await generation().catch((error: unknown) => {
+      status('database', storageMessage(error))
+      return -1
+    })
+    signal.throwIfAborted()
     if (input === sampleId) {
-      current = sampleId
-      remember('current', sampleId)
-      notify('')
-      display(current, sample)
+      await selectBook(sampleId, epoch, signal).catch((error: unknown) => status('current', storageMessage(error)))
+      signal.throwIfAborted()
+      show(sampleId, sample)
       return
     }
+    if (!window.isSecureContext || !('subtle' in crypto)) {
+      throw new Error('To import books, open the local HTML file or use Folio over HTTPS.')
+    }
+    const source = typeof input === 'string' ? await getFile(input)
+      : new File([input], 'book.epub', { type: 'application/epub+zip' })
+    const book = await parseEpub(source, signal)
+    signal.addEventListener('abort', book.close, { once: true })
+    try {
+      const { id, stored } = typeof input === 'string' ? { id: input, stored: true } : await identify(source, book, signal)
+      signal.throwIfAborted()
+      target = id
+      const { location } = await prepare(id, book.chapters.length, epoch, stored,
+        !('legacyCompatible' in book) || book.legacyCompatible !== false)
+      await book.read(location.chapter, signal)
+      if (stored) await selectBook(id, epoch, signal)
+      signal.throwIfAborted()
+      signal.removeEventListener('abort', book.close)
+      show(id, book)
+      if (stored) return
+      // The book remains usable while one bounded chunk at a time is saved.
+      const entry: Entry = { id, title: book.title, author: book.author, fingerprint: book.fingerprint }
+      progress.textContent = 'Saving book…'
+      try {
+        await putBook(entry, source, epoch, signal, percent => {
+          if (!signal.aborted) progress.textContent = `Saving book… ${percent}%`
+        }, book.cover)
+        signal.throwIfAborted()
+        activate(id)
+        if (shelf.open) renderShelf()
+      } catch (error) {
+        if (error instanceof Removed) {
+          show(sampleId, sample)
+          return
+        }
+        if (!signal.aborted) status(id, 'Temporary copy. Changes not saved. ' + storageMessage(error) + ' Export a backup in Library.')
+      }
+    } catch (error) {
+      book.close()
+      throw error
+    } finally {
+      signal.removeEventListener('abort', book.close)
+    }
+  }
 
+  function open(input: File | string) {
+    stop()
+    shelf.close()
+    previous = current
+    target = typeof input === 'string' ? input : undefined
     opening = new AbortController()
     const { signal } = opening
-    notify('Opening book…', 0)
-    loadBook(input, signal).then(async ({ id, book, saved }) => {
-      if (signal.aborted) {
-        book.close()
-        return
+    notify('')
+    progress.textContent = 'Opening book…'
+    panel.hidden = false
+    load(input, signal).catch(async (error: unknown) => {
+      if (signal.aborted || error instanceof Removed) return
+      if (error instanceof MissingBook && typeof input === 'string') {
+        await repairCurrent(input).catch((reason: unknown) => status('current', storageMessage(reason)))
       }
-      current = id
-      notify('')
-      display(id, book)
-      const progress = 'Saving book to your library…'
-      const saving = window.setTimeout(() => {
-        if (!signal.aborted && !el('notice').textContent) notify(progress, 0)
-      }, 800)
-      const stored = await saved
-      if (stored && shelf.open && typeof input !== 'string') renderShelf()
-      clearTimeout(saving)
-      if (current !== id) return
-      if (stored) remember('current', id)
-      if (opening?.signal !== signal) return
-      if (!stored) {
-        notify('Reading this copy temporarily. Free up browser storage and reopen the EPUB to keep it.')
-      } else if (el('notice').textContent === progress) {
-        notify('Book saved to your library.', 1800)
+      if (opening?.signal === signal) notify(error instanceof Error && !(error instanceof DOMException)
+        ? error.message : storageMessage(error))
+    }).finally(() => {
+      if (!signal.aborted) {
+        panel.hidden = true
+        opening = undefined
+        target = undefined
       }
-    }).catch((error: unknown) => {
-      if (signal.aborted) return
-      notify(error instanceof Error && !(error instanceof DOMException)
-        ? error.message : 'Could not open this book. Try another EPUB.')
     })
   }
 
-  function confirmDelete(entry: Entry, row: HTMLElement) {
+  el('cancel-import').onclick = () => {
+    const restore = target === current && current !== sampleId
+    stop()
+    if (restore) open(previous === current ? sampleId : previous)
+    else notify('Opening cancelled.')
+  }
+
+  function confirmDelete(entry: Entry) {
     const remove = el('remove', HTMLButtonElement)
     const message = el('remove-message')
     message.textContent = `Remove “${entry.title}” and its bookmarks from this browser? Your original file will stay on your device.`
     remove.onclick = () => {
       remove.disabled = true
+      const active = current === entry.id
+      if (target === entry.id) stop()
       deleteBook(entry.id).then(() => {
-        remember(entry.id, null)
+        if (!dialog.open) return
         dialog.close()
-        if (entry.id === current) open(sampleId)
-        row.remove()
-        el('add').focus()
-      }).catch(() => {
-        message.textContent = 'Could not remove the book. Check your browser storage settings and try again.'
+        if (active) el('library').focus()
+        else if (shelf.open) el('add').focus()
+      }).catch((error: unknown) => {
+        const warning = 'Could not remove the book. ' + storageMessage(error)
+        if (dialog.open) message.textContent = warning
+        else status('remove', warning)
       }).finally(() => { remove.disabled = false })
     }
     dialog.showModal()
@@ -115,11 +161,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     const button = document.createElement('button')
     const cover = document.createElement('div')
     if (entry.id === sampleId) setCover(cover, sampleCover)
-    else {
-      const src = entry.cover ? URL.createObjectURL(entry.cover) : undefined
-      if (src) covers.push(src)
-      setCover(cover, src)
-    }
+    else setCover(cover, undefined)
     const label = document.createElement('span')
     label.append(textElement('strong', entry.title), textElement('span', entry.author))
     if (entry.id === current) button.setAttribute('aria-current', 'true')
@@ -127,7 +169,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     button.onclick = () => open(entry.id)
     row.append(button)
     if (entry.id !== sampleId) {
-      row.append(removeButton(`Remove ${entry.title}`, () => confirmDelete(entry, row)))
+      row.append(removeButton(`Remove ${entry.title}`, () => confirmDelete(entry)))
     }
     books.append(row)
   }
@@ -146,8 +188,6 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     })
   }
   function clearShelf() {
-    covers.forEach(src => URL.revokeObjectURL(src))
-    covers.length = 0
     books.replaceChildren()
   }
   el('library').onclick = () => {
@@ -173,12 +213,30 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     event.preventDefault()
     drop.hidden = true
     if (document.querySelector('dialog[open]:not(#shelf)')) return
+    if ((event.dataTransfer?.files.length ?? 0) > 1) {
+      shelf.close()
+      notify('Drop one EPUB at a time. No books were added.')
+      return
+    }
     const selected = event.dataTransfer?.files[0]
     if (selected) open(selected)
   }
 
-  // Showing the sample during startup must not overwrite the last successful import.
-  display(sampleId, sample)
-  const last = recent()
-  if (last !== sampleId) open(last)
+
+  // Do not overwrite a saved current book while displaying the sample at startup.
+  const loading = new AbortController()
+  opening = loading
+  prepare(sampleId, sample.chapters.length, 0, true).then(async () => {
+    const last = initialId ?? await recent().catch((error: unknown) => {
+      status('database', storageMessage(error))
+      return sampleId
+    })
+    if (loading.signal.aborted) return
+    show(sampleId, sample)
+    if (last !== sampleId) open(last)
+  }).catch((error: unknown) => {
+    status('database', storageMessage(error))
+    if (!loading.signal.aborted) show(sampleId, sample)
+  })
+  return open
 }

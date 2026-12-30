@@ -105,6 +105,7 @@
     <div class="row"><h2 id="library-title">Library</h2>
       <button data-close aria-label="Close library" data-icon="X"></button></div>
     <p>Your books stay in this browser. Drag an EPUB into the window to add it to your library.</p>
+    <p id="shelf-warning" role="status"></p>
     <div id="books" class="scroll-list"></div>
     <button class="primary" id="add" data-icon="Plus">Open EPUB</button>
   </dialog>
@@ -113,6 +114,11 @@
     <p id="remove-message"></p>
     <div class="row"><button data-close>Cancel</button><button class="primary" id="remove">Remove book</button></div>
   </dialog>
+  <div id="storage-state" role="status"></div>
+  <div id="import" hidden>
+    <span id="import-progress" role="status"></span>
+    <button id="cancel-import">Cancel import</button>
+  </div>
   <div id="notice" role="status"></div>
   <div id="drop" hidden>Drop an EPUB here</div>
   <noscript>Enable JavaScript in your browser to read books with Folio.</noscript>

@@ -98,7 +98,7 @@ test('a renamed file keeps the bookmarks of a library created before progressive
     const location = { chapter: 1, offset: 0 }
     localStorage.setItem('folio.v1.' + id, JSON.stringify({ location, marks: [location] }))
     await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open('folio', 1)
+      const request = indexedDB.open('folio')
       request.onupgradeneeded = () => {
         request.result.createObjectStore('books')
         request.result.createObjectStore('files')
