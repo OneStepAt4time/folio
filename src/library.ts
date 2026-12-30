@@ -1,37 +1,39 @@
-import { MAX_FILE_BYTES, TOO_LARGE_MESSAGE, parseEpub, type Book } from './epub'
+import { parseEpub, type Book } from './epub'
 import sampleCover from './cover.webp'
 import {
-  deleteBook, fileId, getFile, listBooks, putBook, recent, remember, sampleId, type Entry,
+  deleteBook, getFile, identify, listBooks, putBook, readingState, recent, remember, sampleId, type Entry,
 } from './storage'
 import { el, notify, textElement, setCover, removeButton } from './ui'
 
-/** Parse, identify and store the same snapshot. The library never needs a local path. */
-async function importBook(input: File, signal: AbortSignal) {
-  if (input.size > MAX_FILE_BYTES) throw new Error(TOO_LARGE_MESSAGE)
-  // Remote HTTP pages lack the Web Crypto API used to identify a book.
+/** File slices share the browser's backing store. Neither the reader nor
+ * IndexedDB needs a JS buffer containing the original publication. */
+async function loadBook(input: File | string, signal: AbortSignal) {
   if (!window.isSecureContext || !('subtle' in crypto)) {
     throw new Error('To import books, open the local HTML file or use Folio over HTTPS.')
   }
-  const bytes = await input.arrayBuffer()
-  signal.throwIfAborted()
-  const file = new File([bytes], 'book.epub', { type: 'application/epub+zip' })
-  const [book, id] = await Promise.all([parseEpub(file, signal), fileId(bytes)])
-  signal.throwIfAborted()
-
-  const entry: Entry = { id, title: book.title, author: book.author }
-  if (book.cover) entry.cover = book.cover
+  const file = typeof input === 'string' ? await getFile(input)
+    : new File([input], 'book.epub', { type: 'application/epub+zip' })
+  const book = await parseEpub(file, signal)
+  signal.addEventListener('abort', book.close, { once: true })
   try {
-    await putBook(entry, file)
-    return { id, book, stored: true }
-  } catch {
-    // A full or disabled IndexedDB should still allow reading this file.
-    return { id, book, stored: false }
-  }
-}
+    const { id, stored } = typeof input === 'string' ? { id: input, stored: true } : await identify(file, book, signal)
+    // Resolve the initial chapter before replacing a working book.
+    const { location } = readingState(id, book.chapters.length)
+    await book.read(location.chapter, signal)
+    signal.throwIfAborted()
+    if (stored) return { id, book, saved: Promise.resolve(true) }
 
-async function restoreBook(id: string, signal: AbortSignal) {
-  const file = await getFile(id)
-  return { id, book: await parseEpub(file, signal), stored: true }
+    const entry: Entry = { id, title: book.title, author: book.author, fingerprint: book.fingerprint }
+    if (book.cover) entry.cover = book.cover
+    // Let the reader show the first page while the browser persists the file.
+    const saved = putBook(entry, file).then(() => true, () => false)
+    return { id, book, saved }
+  } catch (error) {
+    book.close()
+    throw error
+  } finally {
+    signal.removeEventListener('abort', book.close)
+  }
 }
 
 /** Only the last requested book can replace the current one. */
@@ -59,13 +61,29 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     opening = new AbortController()
     const { signal } = opening
     notify('Opening book…', 0)
-    const loading = typeof input === 'string' ? restoreBook(input, signal) : importBook(input, signal)
-    loading.then(({ id, book, stored }) => {
-      if (signal.aborted) return
+    loadBook(input, signal).then(async ({ id, book, saved }) => {
+      if (signal.aborted) {
+        book.close()
+        return
+      }
       current = id
-      if (stored) remember('current', id)
-      notify(stored ? '' : 'Reading this copy temporarily. Free up browser storage and reopen the EPUB to keep it.')
+      notify('')
       display(id, book)
+      const progress = 'Saving book to your library…'
+      const saving = window.setTimeout(() => {
+        if (!signal.aborted && !el('notice').textContent) notify(progress, 0)
+      }, 800)
+      const stored = await saved
+      if (stored && shelf.open && typeof input !== 'string') renderShelf()
+      clearTimeout(saving)
+      if (current !== id) return
+      if (stored) remember('current', id)
+      if (opening?.signal !== signal) return
+      if (!stored) {
+        notify('Reading this copy temporarily. Free up browser storage and reopen the EPUB to keep it.')
+      } else if (el('notice').textContent === progress) {
+        notify('Book saved to your library.', 1800)
+      }
     }).catch((error: unknown) => {
       if (signal.aborted) return
       notify(error instanceof Error && !(error instanceof DOMException)
@@ -106,10 +124,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     label.append(textElement('strong', entry.title), textElement('span', entry.author))
     if (entry.id === current) button.setAttribute('aria-current', 'true')
     button.append(cover, label)
-    button.onclick = () => {
-      if (entry.id === current) shelf.close()
-      else open(entry.id)
-    }
+    button.onclick = () => open(entry.id)
     row.append(button)
     if (entry.id !== sampleId) {
       row.append(removeButton(`Remove ${entry.title}`, () => confirmDelete(entry, row)))
@@ -118,10 +133,9 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   }
 
   let shelfRequest = 0
-  el('library').onclick = () => {
+  function renderShelf() {
     const request = ++shelfRequest
-    books.replaceChildren()
-    shelf.showModal()
+    clearShelf()
     renderEntry({ id: sampleId, title: sample.title, author: sample.author })
     listBooks().then(entries => {
       if (shelf.open && request === shelfRequest) entries.forEach(renderEntry)
@@ -131,9 +145,17 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       }
     })
   }
-  shelf.onclose = () => {
+  function clearShelf() {
     covers.forEach(src => URL.revokeObjectURL(src))
     covers.length = 0
+    books.replaceChildren()
+  }
+  el('library').onclick = () => {
+    shelf.showModal()
+    renderShelf()
+  }
+  shelf.onclose = () => {
+    if (!shelf.open) clearShelf()
   }
   el('add').onclick = el('open').onclick = () => file.click()
   file.onchange = () => {

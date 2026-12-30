@@ -1,7 +1,7 @@
 import { BlobReader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
 import { imageDimensionsFromData } from 'image-dimensions'
 import { SaxesParser } from 'saxes'
-import { MAX_FILE_BYTES, MAX_XML_DEPTH, MiB, TOO_LARGE_MESSAGE } from './epub-limits'
+import { MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, MiB } from './epub-limits'
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const INVALID_EPUB = 'Invalid EPUB. Choose another file.'
@@ -103,21 +103,25 @@ function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
   return root
 }
 
-/**
- * Check every ZIP entry before opening the package. The directory sets a
- * maximum output budget, which Archive.read enforces again during inflation.
- * The callback owns the archive only until it returns or throws.
- */
-export async function readArchive<T>(file: File, parse: (archive: Archive) => Promise<T>): Promise<T> {
-  if (file.size > MAX_FILE_BYTES) throw new BookError(TOO_LARGE_MESSAGE)
+// zip.js reads directory metadata before yielding entries. Bound these reads
+// at the source, including ZIP64 fields, before allocating a directory buffer.
+class ArchiveReader extends BlobReader {
+  override readUint8Array(offset: number, length: number) {
+    checkSize(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length)
+      && length >= 0 && length <= 4 * MiB && offset <= this.size - length)
+    return super.readUint8Array(offset, length)
+  }
+}
+
+/** Keep seekable entry handles for the lifetime of the book's worker. */
+export async function openArchive(file: File) {
   const magic = new DataView(await file.slice(0, 4).arrayBuffer())
   if (magic.byteLength !== 4 || magic.getUint32(0) !== 0x504b0304) invalid()
-  const zip = new ZipReader(new BlobReader(file), {
+  const zip = new ZipReader(new ArchiveReader(file), {
     useWebWorkers: false, checkCrc32: true, checkOverlappingEntry: true, strictness: 'strict',
   })
   try {
     const files = new Map<string, FileEntry>()
-    let remaining = 192 * MiB
     let count = 0
     for await (const entry of zip.getEntriesGenerator()) {
       checkSize(++count <= 8192)
@@ -127,27 +131,29 @@ export async function readArchive<T>(file: File, parse: (archive: Archive) => Pr
       if (entry.directory) continue
       if (files.has(path)) invalid()
       const { uncompressedSize: size, compressedSize: packed } = entry
-      checkSize(Number.isSafeInteger(size) && size >= 0 && size <= remaining
-        && Number.isSafeInteger(packed) && packed <= file.size && size <= packed * 200)
-      remaining -= size
+      checkSize(Number.isSafeInteger(size) && size >= 0 && Number.isSafeInteger(packed)
+        && packed >= 0 && packed <= file.size)
       files.set(path, entry)
     }
-    const archive = new Archive(files)
+    const { directoryOffset, directoryLength } = zip
+    if (directoryOffset === undefined || directoryLength === undefined || !directoryLength) invalid()
+    checkSize(directoryLength <= 4 * MiB && directoryOffset <= file.size - directoryLength)
+    // The directory includes entry names, sizes and checksums. Its digest is
+    // a lookup hint only. The library checks duplicates against the saved file.
+    const directory = await file.slice(directoryOffset, directoryOffset + directoryLength).arrayBuffer()
+    const digest = await crypto.subtle.digest('SHA-256', directory)
+    const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    const archive = new Archive(files, fingerprint)
     if (decoder.decode(await archive.read('mimetype', 64)).trim() !== 'application/epub+zip') invalid()
-    return await parse(archive)
-  } finally {
+    return archive
+  } catch (error) {
     await zip.close()
+    throw error
   }
 }
 
 export class Archive {
-  private readonly files: Map<string, FileEntry>
-  private readonly budget = { nodes: 300_000 }
-  private xmlBytes = 24 * MiB
-
-  constructor(files: Map<string, FileEntry>) {
-    this.files = files
-  }
+  constructor(private readonly files: Map<string, FileEntry>, readonly fingerprint: string) {}
 
   has(path: string) {
     return this.files.has(path)
@@ -156,10 +162,10 @@ export class Archive {
   async read(path: string, limit: number) {
     const item = this.files.get(path)
     if (!item) invalid()
-    // Each entry can be consumed once. Meter the actual output against the
-    // already budgeted size before accepting a single chunk from the inflater.
-    this.files.delete(path)
-    checkSize(item.uncompressedSize <= limit)
+    // Each operation has its own budget. Reading the same chapter twice
+    // must cost no more memory than the first read.
+    checkSize(item.uncompressedSize <= limit && item.compressedSize <= limit + MiB
+      && item.uncompressedSize <= item.compressedSize * 200)
     const bytes = new Uint8Array(item.uncompressedSize)
     let offset = 0
     await item.getData(new WritableStream<Uint8Array>({
@@ -174,18 +180,18 @@ export class Archive {
   }
 
   async document(path: string) {
-    const bytes = await this.read(path, Math.min(this.xmlBytes, 4 * MiB))
-    this.xmlBytes -= bytes.length
-    return xml(bytes, this.budget)
+    const bytes = await this.read(path, 4 * MiB)
+    return xml(bytes, { nodes: MAX_XML_NODES })
   }
 
   async image(path: string, mime: string) {
     if (!this.files.has(path)) return
-    const bytes = await this.read(path, 16 * MiB)
+    const bytes = await this.read(path, MAX_IMAGE_BYTES)
     const size = imageDimensionsFromData(bytes)
     if (!size || 'image/' + size.type !== mime) return
     checkSize(size.width > 0 && size.height > 0 && size.width <= 16_384 && size.height <= 16_384
       && size.width * size.height <= 24_000_000)
-    return new Blob([bytes], { type: mime })
+    const blob = new Blob([bytes], { type: mime })
+    return { blob, width: size.width, height: size.height }
   }
 }

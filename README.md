@@ -49,7 +49,11 @@ If you host Folio on a private server, use **HTTPS**. The browser needs a [secur
 
 ## Book compatibility
 
-Folio is designed for **reflowable, DRM-free EPUB 2 and EPUB 3** books up to **64 MiB**. It follows the book’s reading order and supports chapter links, notes and embedded raster images.
+Folio reads **reflowable, DRM-free EPUB 2 and EPUB 3** books. It follows the book’s reading order and supports chapter links, notes and embedded raster images.
+
+**Large books open progressively.** Folio reads chapters on demand, keeps the two most recent ones in a small cache and loads illustrations as they come into view. You can start reading while the browser saves the book. For large imports, wait until the book appears in **Library** before closing the tab.
+
+There is no fixed limit on the size of the EPUB file. Saving a copy still requires enough browser storage, and individual chapters and images have safety limits.
 
 Folio sets the page layout and typography. It skips publisher styles, embedded fonts, scripts, remote resources, audio and video. Fixed-layout comics and interactive textbooks may lose their layout or content. See the [import limits](docs/architecture.md#import-limits) for details.
 

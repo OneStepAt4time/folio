@@ -316,6 +316,9 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
 }
 #content :is(h1,h2) { font-size: 1.8em }
 #content img { display: block; max-width: 100%; max-height: 94cqh; height: auto; object-fit: contain; margin: 0 auto }
+/* Reserve space until the illustration first comes into view. */
+#content img[data-image]:not([width]) { width: 100%; height: min(60cqh, 70cqw) }
+#content img[data-image][width] { overflow: hidden; font-size: 0 }
 #content :is(p,pre,figure,blockquote) { margin: 0 0 0.94em }
 #content pre { white-space: pre-wrap; font-size: 0.8em }
 #content blockquote { border-inline-start: 3px solid var(--line); padding-inline-start: 1em }

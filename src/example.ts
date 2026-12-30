@@ -13,8 +13,12 @@ export function example(): Book {
   return {
     title: 'Around the World in Eighty Days',
     author: 'Jules Verne',
-    images: new Map(),
-    chapters: chapters.map(({ title, paragraphs }, index) => {
+    chapters: chapters.map(({ title }, index) => ({ title, path: String(index) })),
+    read(index, signal) {
+      signal?.throwIfAborted()
+      const chapter = chapters[index]
+      if (!chapter) return Promise.reject(new Error('This chapter is unavailable.'))
+      const { title, paragraphs } = chapter
       const content = document.createDocumentFragment()
       const header = document.createElement('header')
       header.append(textElement('span', `Chapter ${roman(index + 1)}`), ' ', textElement('h2', title))
@@ -26,7 +30,7 @@ export function example(): Book {
       }
       content.append(header)
       for (const p of paragraphs) content.append(' ', textElement('p', p))
-      return { title, content, path: String(index) }
-    }),
+      return Promise.resolve(content)
+    },
   }
 }

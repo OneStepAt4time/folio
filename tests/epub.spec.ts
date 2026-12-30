@@ -56,3 +56,60 @@ test('a note remains reachable even if its own link is missing', async ({ page }
   await expect(note).toBeInViewport()
   await expect(page.getByRole('link', { name: 'Field note' })).toHaveCount(0)
 })
+
+test('only visible illustrations hold image URLs, including on a return visit', async ({ page }) => {
+  const paragraphs = Array.from({ length: 60 }, (_, i) => `<p>Field notes ${i}.</p>`)
+  const book = await personalBook(`
+    <img src="photo.png" alt="Opening"/>
+    ${paragraphs.join('')}
+    <img src="photo.png" alt="Closing"/>
+  `)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(book)
+  const opening = page.getByRole('img', { name: 'Opening' })
+  const closing = page.getByRole('img', { name: 'Closing' })
+  await expect(opening).toHaveJSProperty('naturalWidth', 1)
+  await expect(closing).not.toHaveAttribute('src')
+  await page.keyboard.press('End')
+  await expect(closing).toHaveJSProperty('naturalWidth', 1)
+  await expect(opening).not.toHaveAttribute('src')
+  await page.keyboard.press('Home')
+  await expect(opening).toHaveJSProperty('naturalWidth', 1)
+  await expect(closing).not.toHaveAttribute('src')
+})
+
+test('links can open another section inside a single XHTML file', async ({ page }) => {
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false })
+  const add = (path: string, value: string) => zip.add(path, new TextReader(value), { level: 0 })
+  const mimeType = 'application/epub+zip'
+  await add('mimetype', mimeType)
+  await add('META-INF/container.xml', '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>')
+  await add('package.opf', `<package>
+    <metadata/><manifest>
+      <item id="front" href="cover.xhtml" media-type="application/xhtml+xml"/>
+      <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+      <item id="story" href="story.xhtml" media-type="application/xhtml+xml"/>
+      <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    </manifest><spine><itemref idref="front"/><itemref idref="story"/></spine>
+  </package>`)
+  await zip.add('cover.png', new Uint8ArrayReader(png))
+  await add('cover.xhtml', '<html><body><img src="cover.png" alt="Front cover"/></body></html>')
+  await add('toc.xhtml', `<html><body><nav>
+    <a href="story.xhtml#intro">Introduction</a>
+    <a href="story.xhtml#end">Epilogue</a>
+  </nav></body></html>`)
+  await add('story.xhtml', `<html><body><div>
+    <h1 id="intro">Introduction</h1><a href="#note">Jump to note</a>
+    <h1 id="end">Epilogue</h1><p id="note">Closing note.</p>
+  </div></body></html>`)
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles({ name: 'shared.epub', mimeType, buffer: Buffer.from(await zip.close()) })
+  await expect(page.getByText('Chapter 1 of 2')).toBeVisible()
+  await expect(page.getByText('Closing note.')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Jump to note' }).click()
+  await expect(page.getByText('Chapter 2 of 2')).toBeVisible()
+  await expect(page.getByText('Closing note.')).toBeInViewport()
+  await page.getByRole('button', { name: 'Previous page' }).click()
+  await expect(page.getByRole('link', { name: 'Jump to note' })).toBeInViewport()
+})

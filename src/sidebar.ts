@@ -1,7 +1,6 @@
 import { Bookmark, BookOpen } from 'lucide'
 import type { Book } from './epub'
 import type { ReadingPosition } from './storage'
-import { searchable } from './pagination'
 import { el, icon, removeButton, textElement } from './ui'
 
 const chapters = el('chapters')
@@ -28,11 +27,15 @@ export function renderContents(book: Book, open: (chapter: number) => void) {
   showContents(true)
 }
 
-export function selectChapter(index: number) {
+export function selectChapter(index: number, title: string) {
   const active = chapters.querySelector('[aria-current]')
   active?.removeAttribute('aria-current')
   active?.querySelector('svg')?.remove()
   const button = chapters.children[index]
+  if (button instanceof HTMLButtonElement && button.lastElementChild) {
+    button.title = title
+    button.lastElementChild.textContent = title
+  }
   button?.setAttribute('aria-current', 'location')
   button?.append(icon(BookOpen))
   button?.scrollIntoView({ block: 'nearest' })
@@ -63,10 +66,8 @@ export function renderBookmarks(
     if (!chapter) continue
     const row = document.createElement('div')
     const button = document.createElement('button')
-    const text = searchable(chapter.content)
-    const snippet = text.slice(mark.offset, mark.offset + 80).trim()
-    const suffix = text.length > mark.offset + 80 ? '…' : ''
-    button.append(textElement('strong', chapter.title), textElement('span', snippet ? snippet + suffix : 'Illustration'))
+    // Older marks have no excerpt. Listing them should never open a chapter.
+    button.append(textElement('strong', chapter.title), textElement('span', mark.excerpt || 'Saved passage'))
     button.onclick = () => jump(mark)
     row.append(button, removeButton(`Remove bookmark ${i + 1}`, () => {
       remove(mark)

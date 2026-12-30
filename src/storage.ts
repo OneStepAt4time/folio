@@ -2,6 +2,7 @@
 export interface ReadingPosition {
   chapter: number
   offset: number
+  excerpt?: string
 }
 
 export interface ReadingState {
@@ -14,6 +15,7 @@ export interface Entry {
   title: string
   author: string
   cover?: Blob
+  fingerprint?: string
 }
 
 // A different edition has different offsets. Keep imported books and their
@@ -72,6 +74,7 @@ export function readingState(id: string, count: number): ReadingState {
       && Number.isInteger(location.chapter) && location.chapter >= 0 && location.chapter < count
       && 'offset' in location && typeof location.offset === 'number'
       && Number.isSafeInteger(location.offset) && location.offset >= 0
+      && (!('excerpt' in location) || (typeof location.excerpt === 'string' && location.excerpt.length <= 100))
   }
   const state = read(id)
   const start = { chapter: 0, offset: 0 }
@@ -132,16 +135,86 @@ async function transaction<T>(mode: IDBTransactionMode, enqueue: (tx: IDBTransac
   }
 }
 
-export function putBook(entry: Entry, file: File) {
-  return transaction('readwrite', tx => {
-    tx.objectStore('books').put(entry, entry.id)
-    return tx.objectStore('files').put(file, entry.id)
+// A file-backed Blob may still depend on the user's original path, even
+// after an IndexedDB put. Persist independent, bounded chunks instead.
+const chunkBytes = 4 * 1024 * 1024
+
+function chunkRange(id: string, batch?: string) {
+  const prefix = batch ? [id, batch] : [id]
+  return IDBKeyRange.bound(prefix, [...prefix, []])
+}
+
+// Closing the tab can interrupt a multi-transaction save. A heartbeat lets
+// the next import reclaim abandoned chunks without touching published books
+// or an active save in another tab.
+async function reclaimInterruptedSaves() {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  await transaction('readwrite', tx => {
+    const files = tx.objectStore('files')
+    const cursor = files.openCursor(chunkRange('pending'))
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) return
+      const key = row.key
+      if (typeof row.value === 'number' && row.value < cutoff && Array.isArray(key)
+        && isFileId(key[1]) && typeof key[2] === 'string') {
+        files.delete(chunkRange(key[1], key[2]))
+        row.delete()
+      }
+      row.continue()
+    }
+    return cursor
   })
+}
+
+export async function putBook(entry: Entry, file: File) {
+  const { id } = entry
+  const batch = crypto.randomUUID()
+  const pending = ['pending', id, batch]
+  await reclaimInterruptedSaves()
+  try {
+    for (let offset = 0; offset < file.size; offset += chunkBytes) {
+      const bytes = await file.slice(offset, offset + chunkBytes).arrayBuffer()
+      const chunk = new Blob([bytes])
+      // Wait for the browser to commit each chunk before allocating the next.
+      await transaction('readwrite', tx => {
+        const files = tx.objectStore('files')
+        files.put(Date.now(), pending)
+        return files.put(chunk, [id, batch, offset])
+      })
+    }
+    // The catalog entry and its pointer become visible together. A concurrent
+    // import can win the race, but cannot mix chunks with this one.
+    await transaction('readwrite', tx => {
+      const files = tx.objectStore('files')
+      files.delete(pending)
+      const previous: IDBRequest<unknown> = files.get(id)
+      previous.onsuccess = () => {
+        const old = previous.result
+        if (isManifest(old)) files.delete(chunkRange(id, old.batch))
+      }
+      tx.objectStore('books').put(entry, id)
+      return files.put({ batch, size: file.size }, id)
+    })
+  } catch (error) {
+    await transaction('readwrite', tx => {
+      tx.objectStore('files').delete(pending)
+      return tx.objectStore('files').delete(chunkRange(id, batch))
+    })
+    throw error
+  }
+}
+
+function isManifest(value: unknown): value is { batch: string; size: number } {
+  return !!value && typeof value === 'object'
+    && 'batch' in value && typeof value.batch === 'string' && /^[a-f0-9-]{36}$/.test(value.batch)
+    && 'size' in value && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0
 }
 
 export function deleteBook(id: string) {
   return transaction('readwrite', tx => {
     tx.objectStore('books').delete(id)
+    tx.objectStore('files').delete(chunkRange(id))
     return tx.objectStore('files').delete(id)
   })
 }
@@ -149,18 +222,56 @@ export function deleteBook(id: string) {
 export async function listBooks() {
   const entries: unknown[] = await transaction('readonly', tx => tx.objectStore('books').getAll())
   return entries.filter((v): v is Entry => !!v && typeof v === 'object'
-    && 'id' in v && isFileId(v.id) && 'title' in v && typeof v.title === 'string'
+    && 'id' in v && isFileId(v.id) && (!('fingerprint' in v) || isFileId(v.fingerprint)) && 'title' in v && typeof v.title === 'string'
     && 'author' in v && typeof v.author === 'string' && (!('cover' in v) || v.cover instanceof Blob))
 }
 
 export async function getFile(id: string) {
-  const file: unknown = await transaction('readonly', tx => tx.objectStore('files').get(id))
-  if (!(file instanceof File)) throw new Error('This book is missing from your library. Open the EPUB again.')
-  return file
+  const record: unknown = await transaction('readonly', tx => tx.objectStore('files').get(id))
+  // Legacy records contain a File directly.
+  if (record instanceof File) return record
+  if (isManifest(record)) {
+    const chunks: unknown[] = await transaction('readonly', tx =>
+      tx.objectStore('files').getAll(chunkRange(id, record.batch)))
+    // Blob handles are cheap. Concatenating them keeps reads seekable without
+    // materializing all the chunks as JavaScript byte arrays.
+    if (chunks.length === Math.ceil(record.size / chunkBytes)
+      && chunks.every((part): part is Blob => part instanceof Blob && part.size <= chunkBytes)) {
+      const file = new File(chunks, 'book.epub', { type: 'application/epub+zip' })
+      if (file.size === record.size) return file
+    }
+  }
+  throw new Error('This book is missing from your library. Open the EPUB again.')
 }
 
-/** Identical file contents share progress even if the filename changes. */
-export async function fileId(bytes: ArrayBuffer) {
-  const hash = await crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+/** Only reimports need byte comparison. Never allocate a whole file or
+ * overwrite another book on the strength of ZIP checksums alone. */
+async function sameFile(a: File, b: File, signal: AbortSignal) {
+  if (a.size !== b.size) return false
+  const block = 1024 * 1024
+  for (let offset = 0; offset < a.size; offset += block) {
+    signal.throwIfAborted()
+    const left = new Uint8Array(await a.slice(offset, offset + block).arrayBuffer())
+    const right = new Uint8Array(await b.slice(offset, offset + block).arrayBuffer())
+    if (left.length !== right.length) return false
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+/** Older catalog entries use whole-file IDs. Match those by title and
+ * author first so their existing progress survives an upgrade or rename. */
+export async function identify(file: File, book: { title: string; author: string; fingerprint: string }, signal: AbortSignal) {
+  const entries = await listBooks().catch(() => [])
+  for (const entry of entries) {
+    signal.throwIfAborted()
+    const candidate = entry.fingerprint ? entry.fingerprint === book.fingerprint
+      : entry.title === book.title && entry.author === book.author
+    if (!candidate) continue
+    const saved = await getFile(entry.id).catch(() => undefined)
+    if (saved && await sameFile(file, saved, signal)) return { id: entry.id, stored: true }
+  }
+  if (!entries.some(entry => entry.id === book.fingerprint)) return { id: book.fingerprint, stored: false }
+  const id = crypto.getRandomValues(new Uint8Array(32))
+  return { id: Array.from(id, byte => byte.toString(16).padStart(2, '0')).join(''), stored: false }
 }

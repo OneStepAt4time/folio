@@ -1,15 +1,22 @@
+import { MAX_CHAPTERS, MAX_XML_NODES } from './epub-limits'
 import {
-  BookError, INVALID_EPUB, PROTECTED_EPUB, invalid, readArchive, resolveRef,
+  BookError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
   type Archive, type XmlNode,
 } from './epub-archive'
 
 /** Data sent to the main thread. All file references are archive-relative keys. */
-export interface ParsedBook {
+export interface Catalog {
   title: string
   author: string
+  fingerprint: string
   cover?: Blob
-  images: Map<string, Blob>
-  chapters: { title: string; path: string; body: XmlNode }[]
+  chapters: { title: string; path: string }[]
+}
+
+export interface ChapterData {
+  index: number
+  title: string
+  body: XmlNode
 }
 
 function* elements(node: XmlNode, tag: string): Generator<XmlNode, undefined> {
@@ -65,33 +72,50 @@ async function navigation(archive: Archive, nav?: string, ncx?: string) {
   return titles
 }
 
-// Only direct children of the XHTML body can start a new chapter. Nested
-// anchors still work as link targets without splitting their parent element.
+// A publisher can put multiple TOC entries inside a single XHTML wrapper.
+// At a boundary, carry only the formatting ancestors into the new part.
+// Each text node belongs to a single part, even for nested headings.
 function sections(body: XmlNode, titles?: Map<string, string>) {
-  const firstAnchor = titles?.entries().next().value
-  let title = firstAnchor?.[1]
+  const title = titles?.values().next().value
   if (!titles || titles.size < 2) return [{ body, title }]
-  const parts = []
-  let start = 0
-  function section(end: number) {
-    const children = body.children.slice(start, end)
-    const attrs = start === 0 ? body.attrs : {}
-    return { title, body: { tag: 'body', attrs, children } }
-  }
-  for (const [i, child] of body.children.entries()) {
-    if (typeof child === 'string') continue
-    const id = child.attrs.id
-    if (!id || id === firstAnchor?.[0]) continue
-    const next = titles.get(id)
-    if (!next) continue
-    const previous = section(i)
-    if (previous.body.children.some(node => typeof node !== 'string' || node.trim())) {
-      parts.push(previous)
-      start = i
+  const parts = Array.from(titles.values(), (name): { title: string; body: XmlNode } => ({
+    title: name, body: { tag: 'body', attrs: {}, children: [] },
+  }))
+  const positions = new Map(Array.from(titles.keys(), (key, index) => [key, index]))
+  const opening = parts[0]
+  if (!opening) invalid()
+  opening.body.attrs = body.attrs
+  let index = 0
+  let stack = [opening.body]
+  let copies = 0
+  function visit(parent: XmlNode) {
+    for (const child of parent.children) {
+      if (typeof child === 'string') {
+        stack.at(-1)?.children.push(child)
+        continue
+      }
+      const at = child.attrs.id ? positions.get(child.attrs.id) : undefined
+      if (at !== undefined && at > index) {
+        const part = parts[at]
+        if (!part) invalid()
+        index = at
+        const ancestors = stack.slice(1)
+        stack = [part.body]
+        for (const node of ancestors) {
+          if (++copies > MAX_XML_NODES) invalid()
+          const wrapper: XmlNode = { tag: node.tag, attrs: {}, children: [] }
+          stack.at(-1)?.children.push(wrapper)
+          stack.push(wrapper)
+        }
+      }
+      const element: XmlNode = { tag: child.tag, attrs: child.attrs, children: [] }
+      stack.at(-1)?.children.push(element)
+      stack.push(element)
+      visit(child)
+      stack.pop()
     }
-    title = next
   }
-  parts.push(section(body.children.length))
+  visit(body)
   return parts
 }
 
@@ -101,7 +125,7 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'
 
 // Emit a data tree. No source attribute, style or URL is copied wholesale.
 // In particular, SVG wrappers contribute their raster <image> only.
-function content(node: XmlNode, path: string, pictures: Set<string>): XmlNode {
+function content(node: XmlNode, path: string, localImage: (key: string) => boolean): XmlNode {
   const source = node.attrs
   const attrs: Record<string, string> = {}
   const children: XmlNode['children'] = []
@@ -110,10 +134,7 @@ function content(node: XmlNode, path: string, pictures: Set<string>): XmlNode {
   if (id && id.length <= 2048) attrs.id = id
   if (tag === 'img') {
     const ref = resolveRef(path, source.src ?? source['xlink:href'] ?? source.href)
-    if (ref) {
-      attrs.image = ref.path
-      pictures.add(ref.path)
-    }
+    if (ref && localImage(ref.path)) attrs.image = ref.path
     attrs.alt = source.alt?.slice(0, 1024) ?? ''
   } else if (tag === 'a') {
     const ref = resolveRef(path, source.href)
@@ -125,7 +146,7 @@ function content(node: XmlNode, path: string, pictures: Set<string>): XmlNode {
   for (const child of node.children) {
     if (typeof child === 'string') children.push(child)
     else if (!omit.has(child.tag) && child.attrs.hidden === undefined) {
-      children.push(content(child, path, pictures))
+      children.push(content(child, path, localImage))
     }
   }
   return { tag, attrs, children }
@@ -171,7 +192,36 @@ async function checkEncryption(archive: Archive, docs: Set<string>) {
   }
 }
 
-async function parse(archive: Archive): Promise<ParsedBook> {
+type DocumentParts = ReturnType<typeof sections>
+interface SpineItem {
+  path: string
+  start: number
+  titles: Map<string, string> | undefined
+}
+
+/** Downsample large artwork before the main thread and shelf see it. */
+async function picture(archive: Archive, path: string, mime: string, maxSide: number) {
+  const source = await archive.image(path, mime)
+  if (!source) return null
+  const { blob, width, height } = source
+  const scale = maxSide / Math.max(width, height)
+  if (scale >= 1 || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return blob
+
+  const w = Math.max(1, Math.round(width * scale))
+  const h = Math.max(1, Math.round(height * scale))
+  const canvas = new OffscreenCanvas(w, h)
+  const context = canvas.getContext('2d')
+  if (!context) return blob
+  const bitmap = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h })
+  try {
+    context.drawImage(bitmap, 0, 0, w, h)
+    return await canvas.convertToBlob({ type: 'image/webp', quality: 0.88 })
+  } finally {
+    bitmap.close()
+  }
+}
+
+async function publication(archive: Archive) {
   const container = await archive.document('META-INF/container.xml')
   const root = first(container, 'rootfile')?.attrs['full-path']
   const opf = resolveRef('', root)?.path
@@ -181,64 +231,135 @@ async function parse(archive: Archive): Promise<ParsedBook> {
   const manifest = first(pkg, 'manifest')
   const spine = first(pkg, 'spine')
   if (!metadata || !manifest || !spine) invalid()
-  const title = label(first(metadata, 'title')) || 'Untitled'
-  const author = label(first(metadata, 'creator')) || 'Unknown author'
   const { items, docs, imageMime, cover, nav, ncx } = readManifest(opf, manifest, metadata)
   await checkEncryption(archive, docs)
   const titles = await navigation(archive, nav, ncx)
-  const pictures = new Set<string>()
-  const chapters: ParsedBook['chapters'] = []
+  const chapters: Catalog['chapters'] = []
+  const sources: SpineItem[] = []
   const seen = new Set<string>()
-  let firstPageCover: string | undefined
+  const localImage = (key: string) => archive.has(key) && imageMime.has(key)
+
+  // XHTML files are the random-access unit in an EPUB. Keep a split document
+  // only until another file is requested, even during a book-wide search.
+  let previous: { path: string; parts: DocumentParts } | undefined
+  async function load(item: SpineItem) {
+    if (previous?.path === item.path) return previous.parts
+    previous = undefined
+    const doc = await archive.document(item.path)
+    const body = content(first(doc, 'body') ?? invalid(), item.path, localImage)
+    const parts = sections(body, item.titles)
+    for (const part of parts) {
+      if (!part.title) {
+        const heading = first(part.body, 'h1') ?? first(part.body, 'h2') ?? first(part.body, 'h3')
+        part.title = label(heading) || label(first(doc, 'title'))
+      }
+    }
+    if (parts.length > 1 || !chapters.length) previous = { path: item.path, parts }
+    return parts
+  }
+
+  let coverPath = cover
+  let openingIsCover = false
   for (const { attrs } of elements(spine, 'itemref')) {
     const path = items.get(attrs.idref ?? '')
     if (!path || path === nav || !docs.has(path) || seen.has(path)) continue
     seen.add(path)
-    const doc = await archive.document(path)
-    const body = content(first(doc, 'body') ?? invalid(), path, pictures)
-    if (!text(body).trim()) {
-      // Missing illustrations must not hide a later image on the same page.
-      const local = Array.from(elements(body, 'img'), img => img.attrs.image)
-        .filter(image => image && imageMime.has(image) && archive.has(image))
-      if (!local.length) continue
-      const image = local[0]
-      if (!chapters.length && local.length === 1 && image && (cover === image || (!cover && /cover/i.test(path)))) {
-        firstPageCover = image
+    const item = { path, start: chapters.length, titles: titles.get(path) }
+    const names = Array.from(item.titles?.values() ?? [])
+    // Inspect only the opening page to recognize an image-only cover or
+    // empty front matter. Later documents are left compressed in the file.
+    if (!chapters.length) {
+      const parts = await load(item)
+      const opening = parts[0]
+      if (!opening) invalid()
+      if (parts.length === 1 && !text(opening.body).trim()) {
+        const local = Array.from(elements(opening.body, 'img'), img => img.attrs.image).filter(Boolean)
+        if (!local.length) continue
+        if (local.length === 1 && local[0] && (cover === local[0] || (!cover && /cover/i.test(path)))) {
+          coverPath = local[0]
+          openingIsCover = true
+        }
       }
+      if (!names.length) names.push(opening.title ?? '')
     }
-    const fallback = label(first(doc, 'title'))
-    for (const part of sections(body, titles.get(path))) {
-      if (chapters.length >= 8192) throw new BookError('Too many chapters. Choose an EPUB with up to 8,192 chapters.')
-      const heading = first(part.body, 'h1') ?? first(part.body, 'h2') ?? first(part.body, 'h3')
-      const name = part.title || label(heading) || fallback || `Chapter ${chapters.length + 1}`
-      chapters.push({ path, title: name, body: part.body })
+    if (!names.length) names.push('')
+    for (const name of names) {
+      if (chapters.length >= MAX_CHAPTERS) throw new BookError('Too many chapters. Choose an EPUB with up to 8,192 chapters.')
+      chapters.push({ path, title: name || `Chapter ${chapters.length + 1}` })
+      sources.push(item)
     }
   }
   if (!chapters.length) throw new BookError('No readable chapters found. Choose a reflowable EPUB.')
-  if (cover) pictures.add(cover)
-  const images = new Map<string, Blob>()
-  for (const path of pictures) {
+
+  const catalog: Catalog = {
+    title: label(first(metadata, 'title')) || 'Untitled',
+    author: label(first(metadata, 'creator')) || 'Unknown author',
+    fingerprint: archive.fingerprint,
+    chapters,
+  }
+  const coverMime = coverPath && imageMime.get(coverPath)
+  if (coverPath && coverMime) {
+    // A damaged cover should not prevent reading the text.
+    const thumbnail = await picture(archive, coverPath, coverMime, 320).catch(() => null)
+    if (thumbnail) {
+      catalog.cover = thumbnail
+      // Keep reading positions compatible with editions that use the first
+      // spine document solely to display their catalog cover.
+      if (openingIsCover && sources.length > 1) {
+        chapters.shift()
+        sources.shift()
+        for (const item of new Set(sources)) item.start--
+        previous = undefined
+      }
+    }
+  }
+
+  async function chapter(index: number, fragment?: string): Promise<ChapterData> {
+    const item = sources[index]
+    if (!item) invalid()
+    const parts = await load(item)
+    if (parts.length === 1) previous = undefined
+    let at = index - item.start
+    if (fragment && parts.length > 1) {
+      const target = parts.findIndex(part => containsId(part.body, fragment))
+      if (target !== -1) at = target
+    }
+    const part = parts[at]
+    if (!part?.body.children.length) throw new BookError('This chapter is missing. Choose another chapter from Contents.')
+    return { index: item.start + at, title: part.title ?? '', body: part.body }
+  }
+
+  async function image(path: string) {
     const mime = imageMime.get(path)
-    if (!mime) continue
-    const blob = await archive.image(path, mime)
-    if (blob) images.set(path, blob)
+    if (!mime) invalid()
+    return picture(archive, path, mime, 1920)
   }
-  const book: ParsedBook = { title, author, chapters, images }
-  const coverPath = cover ?? firstPageCover
-  const coverImage = coverPath && images.get(coverPath)
-  if (coverImage) {
-    book.cover = coverImage
-    if (firstPageCover && chapters.length > 1) chapters.shift()
+  return { catalog, chapter, image }
+}
+
+function containsId(node: XmlNode, id: string): boolean {
+  return node.attrs.id === id || node.children.some(child => typeof child !== 'string' && containsId(child, id))
+}
+
+// The client dispatches one operation at a time. Terminating this worker drops
+// the ZIP directory, file handle and any pending decompression together.
+let current: Awaited<ReturnType<typeof publication>> | undefined
+async function respond(request: unknown) {
+  if (!current && request instanceof File) {
+    current = await publication(await openArchive(request))
+    return current.catalog
   }
-  return book
+  if (!current || !request || typeof request !== 'object') invalid()
+  if ('chapter' in request && typeof request.chapter === 'number' && Number.isInteger(request.chapter)) {
+    const fragment = 'fragment' in request && typeof request.fragment === 'string' ? request.fragment : undefined
+    return current.chapter(request.chapter, fragment)
+  }
+  if ('image' in request && typeof request.image === 'string') return current.image(request.image)
+  invalid()
 }
 
 self.onmessage = ({ data }: MessageEvent<unknown>) => {
-  if (!(data instanceof File)) {
-    postMessage({ error: 'Choose an EPUB file.' })
-    return
-  }
-  readArchive(data, parse).then(book => postMessage(book)).catch((error: unknown) => {
+  respond(data).then(result => postMessage(result)).catch((error: unknown) => {
     postMessage({ error: error instanceof BookError ? error.message : INVALID_EPUB })
   })
 }

@@ -1,12 +1,14 @@
 import './style.css'
 import './panels.css'
 import type { Book } from './epub'
+import { SessionError } from './epub-session'
 import { example } from './example'
 import sampleCover from './cover.webp'
+import { watchImages } from './images'
 import { initLibrary } from './library'
 import { initNavigation } from './navigation'
 import { renderBookmarks, renderContents, selectChapter, showContents } from './sidebar'
-import { Pagination } from './pagination'
+import { Pagination, searchable } from './pagination'
 import { initSearch } from './search'
 import { readingState, remember, sampleId, type ReadingPosition } from './storage'
 import { el, initAppearance, initControls, initPanel, label, notify, setCover } from './ui'
@@ -24,13 +26,10 @@ let book = sample
 let id = sampleId
 let state = readingState(id, book.chapters.length)
 let warned = false
-const objects = new Map<Blob, string>()
-
-function imageUrl(image: Blob) {
-  const url = objects.get(image) ?? URL.createObjectURL(image)
-  objects.set(image, url)
-  return url
-}
+let coverUrl: string | undefined
+let stopImages: (() => void) | undefined
+let navigation: AbortController | undefined
+let source: DocumentFragment | undefined
 
 function save() {
   if (!remember(id, state) && !warned) {
@@ -56,7 +55,9 @@ function renderMarks() {
 function toggleMark(mark: ReadingPosition | undefined) {
   if (mark) state.marks = state.marks.filter(item => item !== mark)
   else {
-    state.marks.push({ ...state.location })
+    const text = source ? searchable(source) : ''
+    const excerpt = text.slice(state.location.offset, state.location.offset + 80).trim()
+    state.marks.push({ ...state.location, excerpt: excerpt || 'Illustration' })
     state.marks.sort((a, b) => a.chapter - b.chapter || a.offset - b.offset)
   }
   save()
@@ -95,18 +96,18 @@ function turnTo(page: number) {
   save()
 }
 
-/** Reflow restores the same offset. Only deliberate navigation writes a new position. */
-function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: string, restore = false) {
+/** Commit a fully loaded chapter in one step. A failed or outdated read
+ * leaves the existing text, images, progress and keyboard focus untouched. */
+function mount(chapter: number, content: DocumentFragment, offset: number | 'end', restore: boolean,
+  fragment?: string, highlight?: number) {
   const section = book.chapters[chapter]
   if (!section) return
   drawer.close()
   if ('highlights' in CSS) CSS.highlights.delete('found')
-  article.replaceChildren(section.content.cloneNode(true))
-  for (const img of article.querySelectorAll<HTMLImageElement>('img[data-image]')) {
-    const source = book.images.get(img.dataset.image ?? '')
-    if (source) img.src = imageUrl(source)
-    img.addEventListener('load', reflow, { once: true })
-  }
+  stopImages?.()
+  source = content
+  article.replaceChildren(content.cloneNode(true))
+  stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()
   pages.measure()
   const anchor = fragment ? document.getElementById(fragment) : null
@@ -117,10 +118,39 @@ function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: str
     pages.show(pages.pageAt(offset))
     updatePage()
     if (!restore) save()
+    if (highlight && 'highlights' in CSS) {
+      const match = pages.range(offset, highlight)
+      if (match) CSS.highlights.set('found', new Highlight(match))
+    }
   }
-  selectChapter(chapter)
+  selectChapter(chapter, section.title)
   document.title = `${section.title} · ${book.title} — Folio`
   if (!restore) reader.focus({ preventScroll: true })
+}
+
+function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: string, restore = false, highlight?: number) {
+  if (!book.chapters[chapter]) return
+  navigation?.abort()
+  navigation = new AbortController()
+  const { signal } = navigation
+  reader.setAttribute('aria-busy', 'true')
+  const loading = fragment && book.resolve
+    ? book.resolve(chapter, signal, fragment.slice('epub-'.length))
+    : book.read(chapter, signal).then(content => ({ index: chapter, content }))
+  loading.then(({ index, content }) => {
+    if (signal.aborted) return
+    mount(index, content, offset, restore, fragment, highlight)
+  }).catch((error: unknown) => {
+    if (signal.aborted) return
+    drawer.close()
+    notify(error instanceof SessionError ? 'Could not open this chapter. Reopen the book from Library.'
+      : 'Could not open this chapter. Choose another chapter from Contents.')
+  }).finally(() => {
+    if (!signal.aborted) {
+      navigation = undefined
+      reader.removeAttribute('aria-busy')
+    }
+  })
 }
 
 function turn(step: -1 | 1) {
@@ -130,15 +160,20 @@ function turn(step: -1 | 1) {
 }
 
 function display(key: string, selected: Book) {
-  for (const url of objects.values()) URL.revokeObjectURL(url)
-  objects.clear()
+  resetSearch()
+  navigation?.abort()
+  stopImages?.()
+  stopImages = undefined
+  book.close?.()
+  if (coverUrl) URL.revokeObjectURL(coverUrl)
+  coverUrl = selected.cover ? URL.createObjectURL(selected.cover) : undefined
   id = key
   book = selected
   state = readingState(id, book.chapters.length)
   article.classList.toggle('sample', id === sampleId)
   el('book-title').textContent = book.title
   el('author').textContent = book.author
-  setCover(el('cover'), id === sampleId ? sampleCover : book.cover && imageUrl(book.cover))
+  setCover(el('cover'), id === sampleId ? sampleCover : coverUrl)
   el('query', HTMLInputElement).value = ''
   renderContents(book, openChapter)
   openChapter(state.location.chapter, state.location.offset, undefined, true)
@@ -147,13 +182,10 @@ function display(key: string, selected: Book) {
 initControls()
 initPanel()
 initAppearance(reflow)
-initLibrary(sample, display)
-initSearch(() => book, (chapter, offset, length) => {
-  openChapter(chapter, offset)
-  const match = pages.range(offset, length)
-  if (match && 'highlights' in CSS) CSS.highlights.set('found', new Highlight(match))
+const resetSearch = initSearch(() => book, (chapter, offset, length) => {
+  openChapter(chapter, offset, undefined, false, length)
 })
-
+initLibrary(sample, display)
 initNavigation(turn, turnTo)
 el('index').onclick = () => showContents(true)
 el('saved').onclick = () => {

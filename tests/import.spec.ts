@@ -68,18 +68,15 @@ test('the browser decodes local images and ignores remote and unsupported conten
   expect(remoteRequests).toEqual([])
 })
 
-test('dropping a file over the size limit leaves the reader usable', async ({ page }) => {
-  const transfer = await page.evaluateHandle(() => {
+test('dropping an EPUB opens the first chapter', async ({ page }) => {
+  const { buffer } = await makeEpub(3)
+  const transfer = await page.evaluateHandle(bytes => {
     const data = new DataTransfer()
-    const block = new Blob([new Uint8Array(1024 * 1024)])
-    const blocks = Array.from({ length: 64 }, () => block)
-    data.items.add(new File([...blocks, 'x'], 'oversized.epub'))
+    data.items.add(new File([new Uint8Array(bytes)], 'drop.epub', { type: 'application/epub+zip' }))
     return data
-  })
+  }, Array.from(buffer))
   await page.locator('body').dispatchEvent('drop', { dataTransfer: transfer })
-  await expect(page.getByRole('status').filter({ hasText: '64 MiB' })).toBeVisible()
-  await page.getByRole('button', { name: 'Next page' }).click()
-  await expect(page.getByText(/^Page 2 of /)).toBeVisible()
+  await expect(page.getByText(openingLine)).toBeInViewport()
 })
 
 for (const kind of ['mislabeled text', 'truncated ZIP'] as const) {

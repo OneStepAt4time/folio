@@ -1,25 +1,19 @@
-import EpubWorker from './epub-worker?worker&inline'
+import { EpubSession } from './epub-session'
 import type { XmlNode } from './epub-archive'
-import { MAX_XML_DEPTH } from './epub-limits'
-import type { ParsedBook } from './epub-worker'
-
-export { MAX_FILE_BYTES, TOO_LARGE_MESSAGE } from './epub-limits'
-
-/** Multiple chapters can share a path when an XHTML file has several TOC entries. */
-export interface Chapter {
-  title: string
-  path: string
-  /** Clone before mounting. Appending a DocumentFragment consumes it. */
-  content: DocumentFragment
-}
+import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH } from './epub-limits'
+import type { Catalog, ChapterData } from './epub-worker'
 
 export interface Book {
   title: string
   author: string
   cover?: Blob
-  chapters: Chapter[]
-  /** Archive paths referenced by data-image. The reader owns object URL cleanup. */
-  images: Map<string, Blob>
+  chapters: { title: string; path: string }[]
+  /** Clone before mounting. Appending a DocumentFragment consumes it. */
+  read(index: number, signal?: AbortSignal): Promise<DocumentFragment>
+  /** A note may point into a later section of a shared XHTML file. */
+  resolve?(index: number, signal: AbortSignal, fragment: string): Promise<{ index: number; content: DocumentFragment }>
+  image?(path: string, signal: AbortSignal): Promise<Blob | null>
+  close?(): void
 }
 
 const formatting = new Set([
@@ -39,42 +33,29 @@ function isNode(value: unknown, depth = 0): value is XmlNode {
     && value.children.every((child: unknown) => typeof child === 'string' || isNode(child, depth + 1))
 }
 
-function isBook(value: unknown): value is ParsedBook {
+function isCatalog(value: unknown): value is Catalog {
   return !!value && typeof value === 'object'
     && 'title' in value && typeof value.title === 'string'
     && 'author' in value && typeof value.author === 'string'
-    && (!('cover' in value) || value.cover instanceof Blob)
-    && 'images' in value && value.images instanceof Map
-    && Array.from(value.images).every(([path, image]) => typeof path === 'string' && image instanceof Blob)
-    && 'chapters' in value && Array.isArray(value.chapters) && value.chapters.length > 0
+    && 'fingerprint' in value && typeof value.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprint)
+    && (!('cover' in value) || (value.cover instanceof Blob && value.cover.size <= MAX_IMAGE_BYTES))
+    && 'chapters' in value && Array.isArray(value.chapters)
+    && value.chapters.length > 0 && value.chapters.length <= MAX_CHAPTERS
     && value.chapters.every((chapter: unknown) => !!chapter && typeof chapter === 'object'
       && 'title' in chapter && typeof chapter.title === 'string'
-      && 'path' in chapter && typeof chapter.path === 'string'
-      && 'body' in chapter && isNode(chapter.body))
+      && 'path' in chapter && typeof chapter.path === 'string')
 }
 
-// A file can span several chapters. The empty fragment targets its first
-// chapter, while each named anchor points to the chapter containing it.
-function indexAnchors(chapters: ParsedBook['chapters']) {
-  const index = new Map<string, Map<string, number>>()
-  for (const [i, { path, body }] of chapters.entries()) {
-    const anchors = index.get(path) ?? new Map([['', i]])
-    function register(node: XmlNode) {
-      if (node.attrs.id) anchors.set(node.attrs.id, i)
-      for (const child of node.children) if (typeof child !== 'string') register(child)
-    }
-    register(body)
-    index.set(path, anchors)
-  }
-  return index
+function isChapter(value: unknown): value is ChapterData {
+  return !!value && typeof value === 'object'
+    && 'index' in value && typeof value.index === 'number' && Number.isInteger(value.index)
+    && 'title' in value && typeof value.title === 'string'
+    && 'body' in value && isNode(value.body)
 }
 
-function render({ chapters, images, ...metadata }: ParsedBook): Book {
-  const index = indexAnchors(chapters)
-
+function render(body: XmlNode, starts: Map<string, number>) {
   function localLink(path: string, fragment?: string) {
-    const anchors = index.get(path)
-    const target = anchors?.get(fragment ?? '') ?? anchors?.get('')
+    const target = starts.get(path)
     if (target === undefined) return
 
     // Keep native keyboard activation. The reader handles the actual jump.
@@ -89,7 +70,7 @@ function render({ chapters, images, ...metadata }: ParsedBook): Book {
     const { tag, attrs } = node
     let element: HTMLElement | undefined
     if (tag === 'img') {
-      if (!attrs.image || !images.has(attrs.image)) {
+      if (!attrs.image) {
         if (attrs.alt) parent.append(attrs.alt)
         return
       }
@@ -116,47 +97,74 @@ function render({ chapters, images, ...metadata }: ParsedBook): Book {
     }
   }
 
+  const content = document.createDocumentFragment()
+  append(content, body)
+  return content
+}
+
+export interface ImportedBook extends Book {
+  fingerprint: string
+  close: () => void
+}
+
+function reader(catalog: Catalog, session: EpubSession): ImportedBook {
+  const starts = new Map<string, number>()
+  const cache = new Map<number, DocumentFragment>()
+  for (const [i, chapter] of catalog.chapters.entries()) {
+    if (!starts.has(chapter.path)) starts.set(chapter.path, i)
+  }
+
+  async function load(index: number, signal?: AbortSignal, fragment?: string) {
+    signal?.throwIfAborted()
+    const cached = cache.get(index)
+    if (cached && !fragment) {
+      cache.delete(index)
+      cache.set(index, cached)
+      return { index, content: cached }
+    }
+    const result = await session.request(fragment ? { chapter: index, fragment } : { chapter: index }, signal)
+    if (!isChapter(result)) throw new Error('Folio could not read this chapter.')
+    const chapter = catalog.chapters[result.index]
+    if (!chapter || chapter.path !== catalog.chapters[index]?.path) throw new Error('Invalid chapter destination.')
+    if (result.title) chapter.title = result.title
+    const content = render(result.body, starts)
+    cache.delete(result.index)
+    cache.set(result.index, content)
+    // Keep the last two source fragments. No image bytes or URLs enter the cache.
+    const oldest = cache.keys().next().value
+    if (cache.size > 2 && oldest !== undefined) cache.delete(oldest)
+    return { index: result.index, content }
+  }
+
   return {
-    ...metadata, images,
-    chapters: chapters.map(({ body, path, title }) => {
-      const content = document.createDocumentFragment()
-      append(content, body)
-      return { title, path, content }
-    }),
+    ...catalog,
+    async read(index, signal) { return (await load(index, signal)).content },
+    resolve: load,
+    async image(path, signal) {
+      const result = await session.request({ image: path }, signal)
+      return result instanceof Blob && result.size <= MAX_IMAGE_BYTES
+        && /^image\/(?:png|jpeg|gif|webp|avif)$/.test(result.type) ? result : null
+    },
+    close() {
+      cache.clear()
+      session.close()
+    },
   }
 }
 
-/**
- * Import a local, DRM-free EPUB. Each book gets its own worker, so a timeout
- * or cancellation stops decompression and parsing together. The main thread
- * validates its reply and builds fresh elements from a small set of tags.
- */
-export async function parseEpub(file: File, signal?: AbortSignal): Promise<Book> {
+/** Open only the ZIP index, publication metadata and the opening page. */
+export async function parseEpub(file: File, signal?: AbortSignal): Promise<ImportedBook> {
   signal?.throwIfAborted()
-  const deadline = AbortSignal.timeout(30_000)
-  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline
-  const worker = new EpubWorker()
-  let cancel: (() => void) | undefined
+  const session = new EpubSession()
+  signal?.addEventListener('abort', session.close, { once: true })
   try {
-    const parsed = await new Promise<ParsedBook>((resolve, reject) => {
-      cancel = () => reject(signal?.aborted
-        ? new DOMException('Import canceled.', 'AbortError')
-        : new Error('Opening this book took too long. Try a smaller EPUB.'))
-      stop.addEventListener('abort', cancel, { once: true })
-      const failure = () => reject(new Error('Folio could not open this book. Try another EPUB.'))
-      worker.onerror = failure
-      worker.onmessageerror = failure
-      worker.onmessage = ({ data }: MessageEvent<unknown>) => {
-        if (isBook(data)) resolve(data)
-        else if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') {
-          reject(new Error(data.error))
-        } else failure()
-      }
-      worker.postMessage(file)
-    })
-    return render(parsed)
+    const catalog = await session.request(file, signal)
+    if (!isCatalog(catalog)) throw new Error('Folio could not open this book. Try another EPUB.')
+    return reader(catalog, session)
+  } catch (error) {
+    session.close()
+    throw error
   } finally {
-    if (cancel) stop.removeEventListener('abort', cancel)
-    worker.terminate()
+    signal?.removeEventListener('abort', session.close)
   }
 }

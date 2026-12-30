@@ -4,10 +4,14 @@ import type { Book } from './epub'
 
 const resultLimit = 100
 
-function summary(count: number) {
-  if (!count) return 'No results. Try a different word or phrase.'
+function summary(count: number, skipped: number, total: number) {
+  if (skipped === total) return 'Could not search this book. Try reopening it.'
+  if (!count && !skipped) return 'No results. Try a different word or phrase.'
+  const found = count === 1 ? '1 result' : `${count} results`
+  if (skipped === 1) return `${found}. 1 chapter could not be searched.`
+  if (skipped) return `${found}. ${skipped} chapters could not be searched.`
   if (count === resultLimit) return `Showing the first ${resultLimit} results. Try a more specific phrase.`
-  return count === 1 ? '1 result' : `${count} results`
+  return found
 }
 
 function excerpt(text: string, start: number, match: string) {
@@ -21,52 +25,96 @@ function excerpt(text: string, start: number, match: string) {
   return snippet
 }
 
-/** Search literal text in reading order. Stop indexing once the result list is full. */
+/** Search in reading order. Each chapter can be discarded after its matches are rendered. */
 export function initSearch(current: () => Book, go: (chapter: number, offset: number, length: number) => void) {
   const dialog = el('find', HTMLDialogElement)
   const query = el('query', HTMLInputElement)
   const results = el('results')
   const matches = el('matches')
   let timer: number
+  let active: AbortController | undefined
 
-  function render() {
+  function clear() {
+    clearTimeout(timer)
+    active?.abort()
+    active = undefined
     results.replaceChildren()
-    const term = query.value.trim()
     matches.textContent = ''
-    if (!term) return
+  }
 
+  // Capturing a RegExp match would retain its entire input string.
+  function select(index: number, offset: number, length: number) {
+    return () => {
+      clear()
+      dialog.close()
+      go(index, offset, length)
+    }
+  }
+
+  async function search(book: Book, term: string, signal: AbortSignal) {
     const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
-    const list = document.createDocumentFragment()
-    for (const [index, chapter] of current().chapters.entries()) {
-      const text = searchable(chapter.content)
+    let skipped = 0
+    let lastYield = performance.now()
+    let lastUpdate = lastYield
+    for (const [index, chapter] of book.chapters.entries()) {
+      // Even cached reads can occupy the event loop for a large book.
+      if (performance.now() - lastYield > 16) {
+        await new Promise(resolve => window.setTimeout(resolve, 0))
+        if (signal.aborted) return
+        lastYield = performance.now()
+        if (lastYield - lastUpdate > 1000) {
+          matches.textContent = `Searching chapter ${index + 1} of ${book.chapters.length}…`
+          lastUpdate = lastYield
+        }
+      }
+      let source: DocumentFragment
+      try {
+        source = await book.read(index, signal)
+      } catch {
+        if (signal.aborted) return
+        skipped++
+        continue
+      }
+      if (signal.aborted) return
+      const text = searchable(source)
       for (const match of text.matchAll(pattern)) {
         const button = document.createElement('button')
         button.append(textElement('strong', chapter.title), excerpt(text, match.index, match[0]))
-        button.onclick = () => {
-          dialog.close()
-          go(index, match.index, match[0].length)
-        }
-        list.append(button)
-        if (list.childElementCount === resultLimit) break
+        button.onclick = select(index, match.index, match[0].length)
+        results.append(button)
+        if (results.childElementCount === resultLimit) break
       }
-      if (list.childElementCount === resultLimit) break
+      if (results.childElementCount === resultLimit) break
     }
-    matches.textContent = summary(list.childElementCount)
-    results.append(list)
+    matches.textContent = summary(results.childElementCount, skipped, book.chapters.length)
+  }
+
+  function start() {
+    const term = query.value.trim()
+    if (!term || !dialog.open) return
+    active = new AbortController()
+    const { signal } = active
+    matches.textContent = 'Searching…'
+    search(current(), term, signal).catch(() => {
+      if (!signal.aborted) matches.textContent = 'Search stopped. Try another word or phrase.'
+    })
   }
 
   query.oninput = () => {
-    clearTimeout(timer)
-    timer = window.setTimeout(render, 150)
+    clear()
+    timer = window.setTimeout(start, 150)
   }
-  dialog.onclose = () => {
-    clearTimeout(timer)
-    results.replaceChildren()
-    matches.textContent = ''
-  }
+  dialog.onclose = () => { if (!dialog.open) clear() }
   el('search').onclick = () => {
+    clear()
     dialog.showModal()
-    render()
+    start()
     query.select()
+  }
+
+  return function resetSearch() {
+    clear()
+    dialog.close()
+    query.value = ''
   }
 }
