@@ -5,9 +5,20 @@ import {
 } from './epub-archive'
 
 /** Data sent to the main thread. All file references are archive-relative keys. */
-export interface Catalog {
+export interface PublicationMetadata {
   title: string
   author: string
+  language?: string
+  creators?: string[]
+  subtitle?: string
+  identifier?: string
+  series?: string
+  sequence?: number
+  edition?: string
+  legacyCompatible?: boolean
+}
+
+export interface Catalog extends PublicationMetadata {
   fingerprint: string
   warnings: string[]
   cover?: Blob
@@ -177,6 +188,55 @@ function languageAttributes(source: XmlNode['attrs'], target: XmlNode['attrs']) 
   if (dir === 'ltr' || dir === 'rtl' || dir === 'auto') target.dir = dir
 }
 
+function describe(pkg: XmlNode, metadata: XmlNode): PublicationMetadata {
+  const refinements = new Map<string, Map<string, string>>()
+  const series: XmlNode[] = []
+  let calibreSeries: string | undefined
+  let calibreIndex: string | undefined
+  for (const meta of elements(metadata, 'meta')) {
+    const { name, content, property, refines } = meta.attrs
+    if (name === 'calibre:series') calibreSeries = content?.trim().slice(0, 512)
+    if (name === 'calibre:series_index') calibreIndex = content
+    if (property === 'belongs-to-collection') series.push(meta)
+    if (!property || !refines?.startsWith('#')) continue
+    const key = refines.slice(1)
+    const properties = refinements.get(key) ?? new Map<string, string>()
+    properties.set(property, label(meta))
+    refinements.set(key, properties)
+  }
+  const get = (node: XmlNode, property: string) => refinements.get(node.attrs.id ?? '')?.get(property)
+  const titles = Array.from(elements(metadata, 'title'))
+  const main = titles.find(title => get(title, 'title-type') === 'main')
+  const subtitle = titles.find(title => get(title, 'title-type') === 'subtitle')
+  const creators: string[] = []
+  for (const node of elements(metadata, 'creator')) {
+    const creator = label(node)
+    if (creator) creators.push(creator)
+    if (creators.length === 16) break
+  }
+  const result: PublicationMetadata = {
+    title: label(main ?? titles.find(title => title !== subtitle) ?? titles[0]) || 'Untitled',
+    author: creators.join(', ').slice(0, 512).replace(/[\uD800-\uDBFF]$/u, '') || 'Unknown author',
+    creators,
+  }
+  if (subtitle && titles.length > 1) result.subtitle = label(subtitle)
+  const lang = language(label(first(metadata, 'language')))
+  if (lang) result.language = lang
+  const uid = first(pkg, 'package')?.attrs['unique-identifier']
+  const ids = Array.from(elements(metadata, 'identifier'))
+  const identifier = label(ids.find(id => uid && id.attrs.id === uid) ?? ids[0])
+  if (identifier) result.identifier = identifier
+  const collection = series.find(series => get(series, 'collection-type') === 'series')
+    ?? series.find(series => !get(series, 'collection-type'))
+  const name = label(collection) || calibreSeries
+  if (name) {
+    result.series = name
+    const raw = collection ? get(collection, 'group-position') : calibreIndex
+    if (raw && /^\d{1,8}(?:\.\d{1,8})?$/u.test(raw)) result.sequence = Number(raw)
+  }
+  return result
+}
+
 // Emit a data tree. No source attribute, style or URL is copied wholesale.
 // In particular, SVG wrappers contribute their raster <image> only.
 function content(node: XmlNode, path: string, localImage: (key: string) => boolean): XmlNode {
@@ -303,7 +363,8 @@ async function publication(archive: Archive) {
   for (const path of items.values()) {
     if (reserved.has(path) || (docs.has(path) && imageMime.has(path))) throw new BookError(conflict)
   }
-  const defaults: XmlNode['attrs'] = { lang: language(label(first(metadata, 'language'))) ?? 'und' }
+  const description = describe(pkg, metadata)
+  const defaults: XmlNode['attrs'] = { lang: description.language ?? 'und' }
   languageAttributes(first(pkg, 'package')?.attrs ?? {}, defaults)
   await checkEncryption(archive, docs, items, spine)
   const titles = await navigation(archive, warnings, nav, ncx)
@@ -372,13 +433,16 @@ async function publication(archive: Archive) {
   if (!chapters.length) throw new BookError('No readable chapters found. Choose a reflowable EPUB.')
 
   const catalog: Catalog = {
-    title: label(first(metadata, 'title')) || 'Untitled',
-    author: label(first(metadata, 'creator')) || 'Unknown author',
+    ...description,
     fingerprint: archive.fingerprint,
     warnings: Array.from(warnings),
     chapters,
   }
   const coverMime = coverPath && imageMime.get(coverPath)
+  if (catalog.identifier && !warnings.size) {
+    const edition = await archive.edition(catalog.identifier, Array.from(new Set(sources), item => item.path))
+    if (edition) catalog.edition = edition
+  }
   if (coverPath && coverMime) {
     // A damaged cover should not prevent reading the text.
     const thumbnail = await picture(archive, coverPath, coverMime, 320).catch(() => null)

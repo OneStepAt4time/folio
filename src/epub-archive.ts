@@ -232,6 +232,28 @@ export class Archive {
     return !!file && !file.encrypted && file.uncompressedSize <= MAX_IMAGE_BYTES
   }
 
+  /** A recompression-independent candidate key, never proof of equality.
+   * Bind both document order and content descriptors without opening chapters. */
+  async edition(identifier: string, paths: string[]) {
+    const references = new Map<string, number>()
+    const records: [string, number, number][] = []
+    const order: number[] = []
+    for (const path of paths) {
+      const file = this.files.get(path)
+      if (!file || file.crc32 === undefined) return
+      let index = references.get(path)
+      if (index === undefined) {
+        index = records.length
+        references.set(path, index)
+        records.push([path, file.uncompressedSize, file.crc32])
+      }
+      order.push(index)
+    }
+    const data = new TextEncoder().encode(JSON.stringify([identifier, records, order]))
+    const digest = await crypto.subtle.digest('SHA-256', data)
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  }
+
   async read(path: string, limit: number, ratio = 200) {
     const item = this.files.get(path)
     if (!item) invalid()

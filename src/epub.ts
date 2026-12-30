@@ -1,11 +1,9 @@
 import { EpubSession } from './epub-session'
 import type { XmlNode } from './epub-archive'
 import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH } from './epub-limits'
-import type { Catalog, ChapterData } from './epub-worker'
+import type { Catalog, ChapterData, PublicationMetadata } from './epub-worker'
 
-export interface Book {
-  title: string
-  author: string
+export interface Book extends PublicationMetadata {
   warnings?: string[]
   cover?: Blob
   chapters: Catalog['chapters']
@@ -36,8 +34,17 @@ function isNode(value: unknown, depth = 0): value is XmlNode {
 
 function isCatalog(value: unknown): value is Catalog {
   return !!value && typeof value === 'object'
-    && 'title' in value && typeof value.title === 'string'
-    && 'author' in value && typeof value.author === 'string'
+    && 'title' in value && typeof value.title === 'string' && value.title.length <= 512
+    && 'author' in value && typeof value.author === 'string' && value.author.length <= 512
+    && (!('creators' in value) || (Array.isArray(value.creators) && value.creators.length <= 16
+      && value.creators.every((name: unknown) => typeof name === 'string' && name.length <= 512)))
+    && (!('language' in value) || (typeof value.language === 'string' && value.language.length <= 64))
+    && (!('subtitle' in value) || (typeof value.subtitle === 'string' && value.subtitle.length <= 512))
+    && (!('series' in value) || (typeof value.series === 'string' && value.series.length <= 512))
+    && (!('identifier' in value) || (typeof value.identifier === 'string' && value.identifier.length <= 512))
+    && (!('sequence' in value) || (typeof value.sequence === 'number' && Number.isFinite(value.sequence)))
+    && (!('edition' in value) || (typeof value.edition === 'string' && /^[a-f0-9]{64}$/.test(value.edition)))
+    && (!('legacyCompatible' in value) || typeof value.legacyCompatible === 'boolean')
     && 'warnings' in value && Array.isArray(value.warnings) && value.warnings.length <= 16
     && value.warnings.every((warning: unknown) => typeof warning === 'string' && warning.length <= 256)
     && 'fingerprint' in value && typeof value.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprint)

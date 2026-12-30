@@ -6,6 +6,22 @@ test.beforeEach(async ({ page }) => {
   await page.goto('./index.html')
 })
 
+test('multiple creators and a refined main title are displayed as text', async ({ page }) => {
+  await page.locator('#file').setInputFiles(await publication({
+    metadata: `<title id="sub">A crossing</title><title id="main">The voyage</title>
+      <meta refines="#sub" property="title-type">subtitle</meta>
+      <meta refines="#main" property="title-type">main</meta>
+      <creator>Alex</creator><creator>Dana &lt;script&gt;</creator>
+      <identifier>urn:test:voyage</identifier><language>it</language>
+      <meta property="belongs-to-collection" id="series">The sea</meta>
+      <meta refines="#series" property="collection-type">series</meta>
+      <meta refines="#series" property="group-position">2.5</meta>`,
+  }))
+  await expect(page.locator('#author')).toHaveText('Alex, Dana <script>')
+  await expect(page.locator('#book-title')).toHaveText('The voyage')
+  await expect(page.locator('#author script')).toHaveCount(0)
+})
+
 test('package language reaches the article while Arabic and Latin spans keep their direction', async ({ page }) => {
   await page.locator('#file').setInputFiles(await publication({
     metadata: '<language>it-IT</language>',
