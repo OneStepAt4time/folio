@@ -1,4 +1,7 @@
-/** A zero-based location in the publication, independent of screen size. */
+import { lookup, storageMessage, transaction, type Queries } from './database'
+import { MAX_CHAPTERS, MiB } from './epub-limits'
+
+/** UTF-16 code units and one unit per image in a zero-based chapter. */
 export interface ReadingPosition {
   chapter: number
   offset: number
@@ -10,268 +13,311 @@ export interface ReadingState {
   marks: ReadingPosition[]
 }
 
-export interface Entry {
-  id: string
-  title: string
-  author: string
-  cover?: Blob
-  fingerprint?: string
-}
-
-// A different edition has different offsets. Keep imported books and their
-// existing keys intact when replacing the bundled novel.
 export const sampleId = 'verne-en-towle'
 export const fontSize = { min: 15, max: 32 } as const
-export const defaults = { theme: 'paper', font: 'serif', size: 21, leading: '1.65' }
+export const defaults = { theme: 'paper', font: 'serif', size: 21, leading: '1.65', layout: 'pages' }
+export const maxMarks = 1000
 const prefix = 'folio.v1.'
+const warnings = new Map<string, string>()
+const channel = (() => {
+  try { return new BroadcastChannel('folio.state.v2') } catch { return undefined }
+})()
 
-/** Storage can be blocked or full. Callers decide what the reader can still do. */
+export function status(key: string, message = '') {
+  if (message) warnings.set(key, message)
+  else warnings.delete(key)
+  const text = [...new Set(warnings.values())].join(' ')
+  for (const id of ['storage-state', 'shelf-warning']) {
+    const target = document.getElementById(id)
+    if (target && target.textContent !== text) target.textContent = text
+  }
+}
+
 export function remember(key: string, value: unknown): boolean {
   try {
     if (value === null) localStorage.removeItem(prefix + key)
     else localStorage.setItem(prefix + key, JSON.stringify(value))
+    status('local:' + key)
     return true
-  } catch {
+  } catch (error) {
+    status('local:' + key, (key === 'appearance' ? 'Settings not saved. ' : 'Old data could not be cleared. ') + storageMessage(error))
     return false
   }
 }
 
-function read(key: string): unknown {
+export function legacy(key: string): unknown {
   try {
-    return JSON.parse(localStorage.getItem(prefix + key) ?? 'null')
-  } catch {
+    const raw = localStorage.getItem(prefix + key)
+    if (raw && raw.length > 1024 * 1024) throw new RangeError('Oversize reading data')
+    return JSON.parse(raw ?? 'null')
+  } catch (error) {
+    status('legacy', error instanceof SyntaxError || error instanceof RangeError
+      ? 'Some old data is unreadable. Keep a copy of your browser data before making changes.'
+      : 'Old progress and settings are unavailable. ' + storageMessage(error))
     return null
   }
 }
 
-function isFileId(id: unknown): id is string {
+export function isFileId(id: unknown): id is string {
   return typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
 }
 
-export function recent() {
-  const id = read('current')
-  return isFileId(id) ? id : sampleId
+export function isId(id: unknown): id is string {
+  return id === sampleId || isFileId(id)
 }
 
-export function preferences() {
-  const saved = read('appearance')
+export function appearance(saved: unknown) {
   if (saved && typeof saved === 'object'
     && 'theme' in saved && typeof saved.theme === 'string' && ['paper', 'sand', 'night'].includes(saved.theme)
     && 'font' in saved && typeof saved.font === 'string' && ['serif', 'georgia', 'sans'].includes(saved.font)
     && 'size' in saved && typeof saved.size === 'number' && Number.isInteger(saved.size)
     && saved.size >= fontSize.min && saved.size <= fontSize.max
-    && 'leading' in saved && typeof saved.leading === 'string' && ['1.4', '1.65', '1.95'].includes(saved.leading)) {
-    return { theme: saved.theme, font: saved.font, leading: saved.leading, size: saved.size }
-  }
-  return { ...defaults }
-}
-
-/** Validate the position and each bookmark independently to salvage valid marks. */
-export function readingState(id: string, count: number): ReadingState {
-  function valid(location: unknown): location is ReadingPosition {
-    return !!location && typeof location === 'object'
-      && 'chapter' in location && typeof location.chapter === 'number'
-      && Number.isInteger(location.chapter) && location.chapter >= 0 && location.chapter < count
-      && 'offset' in location && typeof location.offset === 'number'
-      && Number.isSafeInteger(location.offset) && location.offset >= 0
-      && (!('excerpt' in location) || (typeof location.excerpt === 'string' && location.excerpt.length <= 100))
-  }
-  const state = read(id)
-  const start = { chapter: 0, offset: 0 }
-  if (!state || typeof state !== 'object') return { location: start, marks: [] }
-  const marks: unknown[] = 'marks' in state && Array.isArray(state.marks) ? state.marks : []
-  return {
-    location: 'location' in state && valid(state.location) ? state.location : start,
-    marks: marks.filter(valid),
+    && 'leading' in saved && typeof saved.leading === 'string' && ['1.4', '1.65', '1.95'].includes(saved.leading)
+    && (!('layout' in saved) || saved.layout === 'pages' || saved.layout === 'scroll')) {
+    return { theme: saved.theme, font: saved.font, leading: saved.leading, size: saved.size,
+      layout: 'layout' in saved && saved.layout === 'scroll' ? 'scroll' : 'pages' }
   }
 }
 
-function storageError() {
-  return new Error('Browser storage is unavailable. Check your site permissions.')
+export function preferences() {
+  return appearance(legacy('appearance')) ?? { ...defaults, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'paper' }
 }
 
-function database(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open('folio', 1)
-    let expired = false
-    const timeout = setTimeout(() => {
-      expired = true
-      reject(storageError())
-    }, 5000)
-    open.onupgradeneeded = () => {
-      // Keep metadata separate so opening the library never reads every EPUB.
-      open.result.createObjectStore('books')
-      open.result.createObjectStore('files')
-    }
-    open.onerror = () => {
-      clearTimeout(timeout)
-      reject(storageError())
-    }
-    open.onsuccess = () => {
-      clearTimeout(timeout)
-      if (expired) open.result.close()
-      else resolve(open.result)
-    }
+export async function recent() {
+  const id = await lookup('settings', 'current') ?? legacy('current')
+  return isId(id) ? id : sampleId
+}
+
+export class Removed extends Error {}
+
+export async function generation() {
+  const epoch = await lookup('settings', 'generation')
+  return typeof epoch === 'number' ? epoch : 0
+}
+
+/** A deleted ID stays fenced even when a later import uses the same key. */
+export function guard(q: Queries, id: string, epoch: number, change: (deleted: boolean) => void) {
+  q.get('settings', ['deleted', id], last => {
+    if (typeof last === 'number' && last > epoch) throw new Removed()
+    change(typeof last === 'number')
   })
 }
 
-/** Enqueue operations synchronously and resolve only after the whole transaction commits. */
-async function transaction<T>(mode: IDBTransactionMode, enqueue: (tx: IDBTransaction) => IDBRequest<T>) {
-  const db = await database()
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(['books', 'files'], mode)
-      tx.onabort = () => reject(tx.error ?? storageError())
-      try {
-        const request = enqueue(tx)
-        tx.oncomplete = () => resolve(request.result)
-      } catch (error) {
-        tx.abort()
-        reject(error instanceof Error ? error : storageError())
-      }
-    })
-  } finally {
-    db.close()
-  }
-}
-
-// A file-backed Blob may still depend on the user's original path, even
-// after an IndexedDB put. Persist independent, bounded chunks instead.
-const chunkBytes = 4 * 1024 * 1024
-
-function chunkRange(id: string, batch?: string) {
-  const prefix = batch ? [id, batch] : [id]
-  return IDBKeyRange.bound(prefix, [...prefix, []])
-}
-
-// Closing the tab can interrupt a multi-transaction save. A heartbeat lets
-// the next import reclaim abandoned chunks without touching published books
-// or an active save in another tab.
-async function reclaimInterruptedSaves() {
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000
-  await transaction('readwrite', tx => {
-    const files = tx.objectStore('files')
-    const cursor = files.openCursor(chunkRange('pending'))
-    cursor.onsuccess = () => {
-      const row = cursor.result
-      if (!row) return
-      const key = row.key
-      if (typeof row.value === 'number' && row.value < cutoff && Array.isArray(key)
-        && isFileId(key[1]) && typeof key[2] === 'string') {
-        files.delete(chunkRange(key[1], key[2]))
-        row.delete()
-      }
-      row.continue()
-    }
-    return cursor
-  })
-}
-
-export async function putBook(entry: Entry, file: File) {
-  const { id } = entry
-  const batch = crypto.randomUUID()
-  const pending = ['pending', id, batch]
-  await reclaimInterruptedSaves()
-  try {
-    for (let offset = 0; offset < file.size; offset += chunkBytes) {
-      const bytes = await file.slice(offset, offset + chunkBytes).arrayBuffer()
-      const chunk = new Blob([bytes])
-      // Wait for the browser to commit each chunk before allocating the next.
-      await transaction('readwrite', tx => {
-        const files = tx.objectStore('files')
-        files.put(Date.now(), pending)
-        return files.put(chunk, [id, batch, offset])
-      })
-    }
-    // The catalog entry and its pointer become visible together. A concurrent
-    // import can win the race, but cannot mix chunks with this one.
-    await transaction('readwrite', tx => {
-      const files = tx.objectStore('files')
-      files.delete(pending)
-      const previous: IDBRequest<unknown> = files.get(id)
-      previous.onsuccess = () => {
-        const old = previous.result
-        if (isManifest(old)) files.delete(chunkRange(id, old.batch))
-      }
-      tx.objectStore('books').put(entry, id)
-      return files.put({ batch, size: file.size }, id)
-    })
-  } catch (error) {
-    await transaction('readwrite', tx => {
-      tx.objectStore('files').delete(pending)
-      return tx.objectStore('files').delete(chunkRange(id, batch))
-    })
-    throw error
-  }
-}
-
-function isManifest(value: unknown): value is { batch: string; size: number } {
+export function position(value: unknown, count = MAX_CHAPTERS): value is ReadingPosition {
   return !!value && typeof value === 'object'
-    && 'batch' in value && typeof value.batch === 'string' && /^[a-f0-9-]{36}$/.test(value.batch)
-    && 'size' in value && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0
+    && 'chapter' in value && typeof value.chapter === 'number'
+    && Number.isInteger(value.chapter) && value.chapter >= 0 && value.chapter < count
+    && 'offset' in value && typeof value.offset === 'number'
+    && Number.isInteger(value.offset) && value.offset >= 0 && value.offset <= 4 * MiB
+    && (!('excerpt' in value) || (typeof value.excerpt === 'string' && value.excerpt.length <= 100))
 }
 
-export function deleteBook(id: string) {
-  return transaction('readwrite', tx => {
-    tx.objectStore('books').delete(id)
-    tx.objectStore('files').delete(chunkRange(id))
-    return tx.objectStore('files').delete(id)
+export function key(mark: ReadingPosition) { return `${mark.chapter}:${mark.offset}` }
+export function order(a: ReadingPosition, b: ReadingPosition) { return a.chapter - b.chapter || a.offset - b.offset }
+const start = () => ({ chapter: 0, offset: 0 })
+
+export function clean(raw: unknown, count = MAX_CHAPTERS): ReadingState {
+  if (!raw || typeof raw !== 'object') return { location: start(), marks: [] }
+  const unique = new Map<string, ReadingPosition>()
+  if ('marks' in raw && Array.isArray(raw.marks)) {
+    for (const mark of raw.marks) {
+      if (position(mark, count)) unique.set(key(mark), mark)
+      if (unique.size >= maxMarks) break
+    }
+  }
+  return {
+    location: 'location' in raw && position(raw.location, count) ? raw.location : start(),
+    marks: [...unique.values()].sort(order),
+  }
+}
+
+export function compatible(value: unknown) {
+  return !!value && typeof value === 'object' && 'schema' in value && value.schema === 2
+    && 'renderer' in value && value.renderer === 2
+}
+
+export function oldLayout(value: unknown) {
+  return !!value && typeof value === 'object' && 'schema' in value && value.schema === 2
+    && 'renderer' in value && value.renderer === 1
+}
+
+export function record(state: ReadingState, renderer: 1 | 2 = 2) {
+  return { schema: 2, renderer, location: state.location, marks: state.marks }
+}
+
+interface Session {
+  state: ReadingState
+  epoch: number
+  count: number
+  stored: boolean
+  writing: boolean
+  edits: Map<string, ReadingPosition | null>
+  location?: ReadingPosition
+}
+
+const sessions = new Map<string, Session>()
+let redraw: ((id: string) => void) | undefined
+let deletion: ((id: string) => void) | undefined
+
+export function readingState(id: string) {
+  return sessions.get(id)?.state ?? clean(null)
+}
+
+export function watchState(refresh: (id: string) => void, removed: (id: string) => void) {
+  redraw = refresh
+  deletion = removed
+  if (channel) channel.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (!data || typeof data !== 'object' || !('id' in data) || !isId(data.id)) return
+    const { id } = data
+    const session = sessions.get(id)
+    if ('epoch' in data && typeof data.epoch === 'number') {
+      if (!session || data.epoch > session.epoch) forget(id)
+    } else if (session?.stored) {
+      lookup('reading', id).then(raw => {
+        if (session !== sessions.get(id) || session.writing || session.edits.size || !compatible(raw)) return
+        session.state.marks = clean(raw, session.count).marks
+        redraw?.(id)
+      }).catch((error: unknown) => status(id, storageMessage(error)))
+    }
+  }
+}
+
+export function forget(id: string, epoch?: number) {
+  sessions.delete(id)
+  status(id)
+  if (epoch !== undefined) channel?.postMessage({ id, epoch })
+  deletion?.(id)
+}
+
+/** Migrate on access. Incompatible coordinates stay available for recovery,
+ * but cannot silently take the reader to a different passage. */
+export async function prepare(id: string, count: number, epoch: number, stored: boolean, legacyCompatible = true) {
+  const session = sessions.get(id)
+  if (session && (session.writing || session.edits.size || session.location || !session.stored)) return session.state
+  let state = clean(null)
+  try {
+    const migration = { committed: false }
+    const old = legacy(id)
+    await transaction('readwrite', q => guard(q, id, epoch, deleted => {
+      q.get('reading', id, current => {
+        const raw = current ?? (deleted ? null : old)
+        if (!raw) return
+        const v1 = oldLayout(raw)
+          || (current === undefined && typeof raw === 'object' && !('schema' in raw) && !('renderer' in raw))
+        if (!compatible(raw) && !(v1 && legacyCompatible)) {
+          status('migration', 'Saved positions use a different book layout. The originals are in your recovery backup. Start from Contents.')
+          q.store('recovery').put(raw, id)
+        } else {
+          state = clean(raw, count)
+          if (typeof raw === 'object' && 'marks' in raw && Array.isArray(raw.marks) && raw.marks.length > maxMarks) {
+            q.store('recovery').put(raw, id)
+            status('migration', 'Showing up to 1,000 bookmarks per book. Export a backup to keep the original list.')
+          } else if (!v1) return
+        }
+        q.store('reading').put(record(state), id)
+        migration.committed = v1
+      })
+    }))
+    if (migration.committed) remember(id, null)
+  } catch (error) {
+    if (error instanceof Removed) throw error
+    status(id, storageMessage(error))
+  }
+  sessions.set(id, { state, count, epoch, stored, writing: false, edits: new Map() })
+  return state
+}
+
+export function activate(id: string) {
+  const session = sessions.get(id)
+  if (!session) return
+  session.stored = true
+  status(id)
+  flush(id, session)
+}
+
+export function persistLocation(id: string, location: ReadingPosition) {
+  const session = sessions.get(id)
+  if (!session) return
+  session.location = { ...location }
+  flush(id, session)
+}
+
+export function persistMark(id: string, mark: ReadingPosition, adding: boolean) {
+  const session = sessions.get(id)
+  if (!session) return
+  session.edits.set(key(mark), adding ? mark : null)
+  flush(id, session)
+}
+
+function flush(id: string, session: Session) {
+  if (!session.stored || session.writing || (!session.edits.size && !session.location)) return
+  session.writing = true
+  const { location, edits } = session
+  session.edits = new Map()
+  delete session.location
+  let next: ReadingState
+  // Each command changes a single field in the latest committed record.
+  // Never send this tab's snapshot of the other tab's location or marks.
+  transaction('readwrite', q => guard(q, id, session.epoch, () => {
+    q.get('reading', id, raw => {
+      if (raw !== undefined && !compatible(raw)) throw new DOMException('Reading format changed', 'VersionError')
+      next = clean(raw, session.count)
+      if (location) next.location = location
+      const marks = new Map(next.marks.map(mark => [key(mark), mark]))
+      for (const [k, add] of edits) {
+        if (add) marks.set(k, add)
+        else marks.delete(k)
+      }
+      if (marks.size > maxMarks) throw new RangeError('Bookmark limit')
+      next.marks = [...marks.values()].sort(order)
+      q.store('reading').put(record(next), id)
+    })
+  })).then(() => {
+    session.writing = false
+    if (session !== sessions.get(id)) return
+    status(id)
+    if (!session.edits.size && (session.state.marks.length !== next.marks.length
+      || session.state.marks.some((m, i) => key(m) !== key(next.marks[i] ?? start())))) {
+      session.state.marks = next.marks
+      redraw?.(id)
+    }
+    if (edits.size) channel?.postMessage({ id })
+    flush(id, session)
+  }).catch((error: unknown) => {
+    session.writing = false
+    if (session !== sessions.get(id)) return
+    if (error instanceof Removed) { forget(id); return }
+    // A later edit to the same position wins over a retried one.
+    session.edits = new Map([...edits, ...session.edits])
+    if (location) session.location ??= location
+    status(id, error instanceof RangeError ? 'Bookmark not saved. Remove a bookmark to stay below 1,000.'
+      : 'Changes not saved. ' + storageMessage(error) + ' Export a backup in Library.')
   })
 }
 
-export async function listBooks() {
-  const entries: unknown[] = await transaction('readonly', tx => tx.objectStore('books').getAll())
-  return entries.filter((v): v is Entry => !!v && typeof v === 'object'
-    && 'id' in v && isFileId(v.id) && (!('fingerprint' in v) || isFileId(v.fingerprint)) && 'title' in v && typeof v.title === 'string'
-    && 'author' in v && typeof v.author === 'string' && (!('cover' in v) || v.cover instanceof Blob))
+export function validateChapter(id: string, chapter: number, length: number, offset: number) {
+  const state = readingState(id)
+  const valid = (value: number) => value === 0 || value < length
+  for (const mark of state.marks) {
+    if (mark.chapter === chapter && !valid(mark.offset)) persistMark(id, mark, false)
+  }
+  state.marks = state.marks.filter(mark => mark.chapter !== chapter || valid(mark.offset))
+  if (valid(offset)) return offset
+  persistLocation(id, { chapter, offset: 0 })
+  return 0
+}
+/** Overlay only pending session changes. A clean, inactive tab must not
+ * overwrite another tab's more recent position in an exported backup. */
+export function pendingStates(includeClean = false) {
+  const states = new Map<string, ReadingState>()
+  for (const [id, session] of sessions) {
+    if (includeClean || !session.stored || session.location || session.edits.size || session.writing) states.set(id, session.state)
+  }
+  return states
 }
 
-export async function getFile(id: string) {
-  const record: unknown = await transaction('readonly', tx => tx.objectStore('files').get(id))
-  // Legacy records contain a File directly.
-  if (record instanceof File) return record
-  if (isManifest(record)) {
-    const chunks: unknown[] = await transaction('readonly', tx =>
-      tx.objectStore('files').getAll(chunkRange(id, record.batch)))
-    // Blob handles are cheap. Concatenating them keeps reads seekable without
-    // materializing all the chunks as JavaScript byte arrays.
-    if (chunks.length === Math.ceil(record.size / chunkBytes)
-      && chunks.every((part): part is Blob => part instanceof Blob && part.size <= chunkBytes)) {
-      const file = new File(chunks, 'book.epub', { type: 'application/epub+zip' })
-      if (file.size === record.size) return file
-    }
-  }
-  throw new Error('This book is missing from your library. Open the EPUB again.')
-}
-
-/** Only reimports need byte comparison. Never allocate a whole file or
- * overwrite another book on the strength of ZIP checksums alone. */
-async function sameFile(a: File, b: File, signal: AbortSignal) {
-  if (a.size !== b.size) return false
-  const block = 1024 * 1024
-  for (let offset = 0; offset < a.size; offset += block) {
-    signal.throwIfAborted()
-    const left = new Uint8Array(await a.slice(offset, offset + block).arrayBuffer())
-    const right = new Uint8Array(await b.slice(offset, offset + block).arrayBuffer())
-    if (left.length !== right.length) return false
-    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false
-  }
-  return true
-}
-
-/** Older catalog entries use whole-file IDs. Match those by title and
- * author first so their existing progress survives an upgrade or rename. */
-export async function identify(file: File, book: { title: string; author: string; fingerprint: string }, signal: AbortSignal) {
-  const entries = await listBooks().catch(() => [])
-  for (const entry of entries) {
-    signal.throwIfAborted()
-    const candidate = entry.fingerprint ? entry.fingerprint === book.fingerprint
-      : entry.title === book.title && entry.author === book.author
-    if (!candidate) continue
-    const saved = await getFile(entry.id).catch(() => undefined)
-    if (saved && await sameFile(file, saved, signal)) return { id: entry.id, stored: true }
-  }
-  if (!entries.some(entry => entry.id === book.fingerprint)) return { id: book.fingerprint, stored: false }
-  const id = crypto.getRandomValues(new Uint8Array(32))
-  return { id: Array.from(id, byte => byte.toString(16).padStart(2, '0')).join(''), stored: false }
+export function restored(id: string, value: ReadingState) {
+  const session = sessions.get(id)
+  if (session && !session.writing && !session.edits.size && !session.location) Object.assign(session.state, clean(value, session.count))
+  channel?.postMessage({ id })
 }

@@ -115,6 +115,7 @@ export function initAppearance(reflow: () => void) {
   leading.onchange = () => { prefs.leading = leading.value; apply() }
   el('reset').onclick = () => { prefs = { ...defaults }; apply() }
   apply(false)
+  document.addEventListener('folio-preferences', () => { prefs = preferences(); apply(false); reflow() })
 }
 
 export function initPanel() {

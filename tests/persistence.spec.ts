@@ -1,0 +1,230 @@
+import { expect, test, type Page } from '@playwright/test'
+import { makeEpub } from './fixtures'
+
+const sample = 'Around the World in Eighty Days'
+const imported = 'Wind & Sea'
+
+async function open(page: Page) {
+  await page.goto('./index.html')
+  await expect(page.locator('#content')).not.toBeEmpty()
+}
+
+async function library(page: Page) {
+  await page.locator('#library').click()
+  return page.locator('#books')
+}
+
+async function remove(page: Page) {
+  await (await library(page)).getByRole('button', { name: 'Remove Wind & Sea' }).click()
+  await page.locator('#remove').click()
+  await expect(page.locator('#confirm')).not.toBeVisible()
+}
+
+async function returnToSample(page: Page) {
+  const shelf = await library(page)
+  await expect(shelf.getByText(imported, { exact: true })).toBeVisible()
+  await shelf.getByRole('button', { name: new RegExp(sample) }).click()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+}
+
+test('removing a book while its worker is opening it cannot restore it as current', async ({ page }) => {
+  await open(page)
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+  await returnToSample(page)
+  await page.evaluate(() => {
+    const post = Reflect.get(Worker.prototype, 'postMessage')
+    Worker.prototype.postMessage = function (message: unknown) {
+      if (!(message instanceof File)) { post.call(this, message); return }
+      document.body.dataset.paused = 'yes'
+      document.addEventListener('resume', () => post.call(this, message), { once: true })
+    }
+  })
+  await (await library(page)).getByRole('button', { name: /^Wind & Sea/ }).click()
+  await expect(page.locator('body')).toHaveAttribute('data-paused', 'yes')
+  await remove(page)
+  await page.evaluate(() => document.dispatchEvent(new Event('resume')))
+  await expect.poll(() => page.workers().length).toBe(0)
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect((await library(page)).getByText(imported)).toHaveCount(0)
+})
+
+test('a second tab turning pages preserves a bookmark and its removal', async ({ page, context }) => {
+  const other = await context.newPage()
+  await open(page)
+  await open(other)
+  await page.locator('#bookmark').click()
+  await other.locator('#next').click()
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+  await page.locator('#marks button').last().click()
+  await other.locator('#next').click()
+  await other.reload()
+  await expect(other.locator('#progress')).toHaveValue('3')
+  await other.locator('#saved').click()
+  await expect(other.getByText('No bookmarks yet')).toBeVisible()
+})
+
+test('a missing current pointer is repaired once, without retrying on the next launch', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => localStorage.setItem('folio.v1.current', JSON.stringify('a'.repeat(64))))
+  await page.reload()
+  await expect(page.locator('#notice')).toContainText(/missing/)
+  expect(await page.evaluate(() => localStorage.getItem('folio.v1.current'))).toBeNull()
+  await page.reload()
+  await expect(page.locator('#content')).not.toBeEmpty()
+  await expect(page.locator('#notice')).toBeEmpty()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+})
+
+test('quota failures keep a visible unsaved status and recover on a successful write', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const set = Reflect.get(Storage.prototype, 'setItem')
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
+    const fail = () => { throw new DOMException('Full', 'QuotaExceededError') }
+    Storage.prototype.setItem = fail
+    IDBObjectStore.prototype.put = fail
+    document.addEventListener('recover', () => {
+      Storage.prototype.setItem = set
+      IDBObjectStore.prototype.put = put
+    })
+  })
+  await page.locator('#next').click()
+  await page.locator('#bookmark').click()
+  await expect(page.locator('#storage-state')).toContainText(/not saved/i)
+  await page.evaluate(() => document.dispatchEvent(new Event('recover')))
+  await page.locator('#prev').click()
+  await expect(page.locator('#storage-state')).toBeEmpty()
+  await page.reload()
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+})
+
+test('impossible offsets and duplicate bookmarks recover independently of valid marks', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const location = { chapter: 0, offset: 10_000_000 }
+    const valid = { chapter: 0, offset: 3 }
+    localStorage.setItem('folio.v1.verne-en-towle', JSON.stringify({ location, marks: [location, valid, valid] }))
+  })
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('1')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+})
+
+test('permission denial during import permits temporary reading with specific advice', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      if (this.name === 'files') throw new DOMException('Denied', 'NotAllowedError')
+      return put.call(this, value, key)
+    }
+  })
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  await expect(page.locator('#storage-state')).toContainText(/permission/i)
+  await page.getByRole('link', { name: 'Go ashore' }).click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+})
+async function pauseChunk(page: Page) {
+  await page.evaluate(() => {
+    const read = Reflect.get(Blob.prototype, 'arrayBuffer')
+    Blob.prototype.arrayBuffer = async function () {
+      Blob.prototype.arrayBuffer = read
+      document.body.dataset.saving = 'yes'
+      await new Promise<void>(resolve => document.addEventListener('resume', () => resolve(), { once: true }))
+      return read.call(this)
+    }
+  })
+}
+
+test('cancelling while a chunk is being read leaves no saved copy or active worker', async ({ page }) => {
+  await open(page)
+  await pauseChunk(page)
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+  await expect(page.locator('body')).toHaveAttribute('data-saving', 'yes')
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  const cancel = page.getByRole('button', { name: 'Cancel import' })
+  await expect(cancel).toBeVisible()
+  await cancel.click()
+  await page.evaluate(() => document.dispatchEvent(new Event('resume')))
+  await expect.poll(() => page.workers().length).toBe(0)
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect((await library(page)).getByText(imported)).toHaveCount(0)
+})
+
+test('another tab deleting the same book wins over a paused import', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  const book = await makeEpub(3)
+  await pauseChunk(page)
+  await page.locator('#file').setInputFiles(book)
+  await expect(page.locator('body')).toHaveAttribute('data-saving', 'yes')
+  await other.locator('#file').setInputFiles(book)
+  await expect(other.locator('#book-title')).toHaveText(imported)
+  await remove(other)
+  await page.evaluate(() => document.dispatchEvent(new Event('resume')))
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect((await library(page)).getByText(imported)).toHaveCount(0)
+})
+test('a stale tab cannot recreate progress after another tab deletes and reimports the EPUB', async ({ page, context }) => {
+  await open(page)
+  const book = await makeEpub(3)
+  await page.locator('#file').setInputFiles(book)
+  await expect((await library(page)).getByText(imported)).toBeVisible()
+  await page.keyboard.press('Escape')
+  const stale = await context.newPage()
+  // Suppress live updates. The database transaction must defend itself.
+  await stale.addInitScript(() => { Reflect.deleteProperty(window, 'BroadcastChannel') })
+  await open(stale)
+  await expect(stale.locator('#book-title')).toHaveText(imported)
+  await remove(page)
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await page.locator('#file').setInputFiles(book)
+  await expect((await library(page)).getByText(imported)).toBeVisible()
+  await stale.locator('#bookmark').click()
+  await expect(stale.locator('#book-title')).toHaveText(sample)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('interleaved edits to different marks retain both and keep the latest page turn', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  await other.locator('#next').click()
+  await Promise.all([page.locator('#bookmark').click(), other.locator('#bookmark').click()])
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('2')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(2)
+})
+
+test('a legacy offset within the file limit is checked against the actual chapter', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const location = { chapter: 0, offset: 200_000 }
+    localStorage.setItem('folio.v1.verne-en-towle', JSON.stringify({
+      location, marks: [location, { chapter: 0, offset: 105 }],
+    }))
+  })
+  await page.reload()
+  await expect(page.locator('#progress')).toHaveValue('1')
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+  await page.reload()
+  await page.locator('#saved').click()
+  await expect(page.locator('#marks > div:not(.empty)')).toHaveCount(1)
+})
