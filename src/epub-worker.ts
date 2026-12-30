@@ -183,7 +183,7 @@ function readManifest(opf: string, manifest: XmlNode, metadata: XmlNode) {
     if (!path || !attrs.id) continue
     if (items.has(attrs.id)) invalid()
     items.set(attrs.id, path)
-    const mime = attrs['media-type']?.toLowerCase()
+    const mime = attrs['media-type']?.split(';', 1)[0]?.trim().toLowerCase()
     if (hasToken(attrs.properties, 'nav')) nav = path
     if (mime === 'application/x-dtbncx+xml') ncx = path
     if (mime === 'application/xhtml+xml' || mime === 'text/html') docs.add(path)
@@ -202,12 +202,19 @@ function readManifest(opf: string, manifest: XmlNode, metadata: XmlNode) {
 
 // Publishers may obfuscate embedded fonts even when the text is readable.
 // Reject encrypted reading documents while ignoring fonts we never load.
-async function checkEncryption(archive: Archive, docs: Set<string>) {
+async function checkEncryption(archive: Archive, docs: Set<string>, items: Map<string, string>, spine: XmlNode) {
   if (!archive.has('META-INF/encryption.xml')) return
-  const encryption = await archive.document('META-INF/encryption.xml')
+  const reading = new Set(docs)
+  for (const { attrs } of elements(spine, 'itemref')) {
+    const path = items.get(attrs.idref ?? '')
+    if (path) reading.add(path)
+  }
+  const encryption = await archive.document('META-INF/encryption.xml').catch(() => {
+    throw new BookError('Folio could not verify this book’s protection. Choose a DRM-free EPUB.')
+  })
   for (const { attrs } of elements(encryption, 'cipherreference')) {
-    const path = resolveRef('', attrs.URI)?.path
-    if (path && docs.has(path)) throw new BookError(PROTECTED_EPUB)
+    const path = resolveRef('', attrs.URI, true)?.path
+    if (!path || reading.has(path)) throw new BookError(PROTECTED_EPUB)
   }
 }
 
@@ -253,7 +260,7 @@ async function publication(archive: Archive) {
   const { items, docs, imageMime, cover, nav, ncx } = readManifest(opf, manifest, metadata)
   const defaults: XmlNode['attrs'] = { lang: language(label(first(metadata, 'language'))) ?? 'und' }
   languageAttributes(first(pkg, 'package')?.attrs ?? {}, defaults)
-  await checkEncryption(archive, docs)
+  await checkEncryption(archive, docs, items, spine)
   const titles = await navigation(archive, nav, ncx)
   const chapters: Catalog['chapters'] = []
   const sources: SpineItem[] = []

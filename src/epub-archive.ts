@@ -24,15 +24,21 @@ function safePath(path: string): boolean {
 }
 
 /** Resolve a link relative to its source file. Reject references outside the archive. */
-export function resolveRef(from: string, href?: string) {
+export function resolveRef(from: string, href?: string, cipher = false) {
   if (!href || href.length > 4096) return
+  href = href.trim()
   const hash = href.indexOf('#')
   const target = hash < 0 ? href : href.slice(0, hash)
   try {
-    const ref = decodeURIComponent(target.split('?', 1)[0] ?? '')
+    let ref = decodeURIComponent(target.split('?', 1)[0] ?? '')
     const fragment = hash < 0 ? '' : decodeURIComponent(href.slice(hash + 1))
     if (!ref) return { path: from, fragment }
-    const parts = from.split('/').slice(0, -1)
+    // Cipher URIs are declarations, never links. Match even noncanonical
+    // Windows paths to avoid displaying text declared protected.
+    if (cipher) ref = ref.replace(/[\\/]+/gu, '/')
+    if (ref.startsWith('//')) return
+    const parts = ref.startsWith('/') ? [] : from.split('/').slice(0, -1)
+    if (ref.startsWith('/')) ref = ref.slice(1)
     for (const part of ref.split('/')) {
       if (part === '..') {
         if (!parts.pop()) return
@@ -70,11 +76,48 @@ const latin1 = [
   'eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml',
 ].join(' ').split(' ')
 
+function decodeXml(bytes: Uint8Array) {
+  const signature = (bytes[0] === 255 && bytes[1] === 254) || (bytes[0] === 60 && bytes[1] === 0) ? 'utf-16le'
+    : (bytes[0] === 254 && bytes[1] === 255) || (bytes[0] === 0 && bytes[1] === 60) ? 'utf-16be'
+      : bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191 ? 'utf-8' : undefined
+  try {
+    // XML declarations are ASCII in single-byte encodings. Decode the rest
+    // once, strictly, with the encoding selected by the declaration and BOM.
+    const prefix = new TextDecoder(signature ?? 'windows-1252').decode(bytes.subarray(0, 1024))
+    let encoding = signature ?? 'utf-8'
+    if (/^<\?xml\s/u.test(prefix)) {
+      const end = prefix.indexOf('?>')
+      if (end < 0) throw new RangeError()
+      const declared = /\sencoding\s*=\s*['"]([^'"]+)['"]/u.exec(prefix.slice(0, end))?.[1]
+      if (declared) {
+        const name = declared.toLowerCase()
+        encoding = name === 'utf-16' && signature?.startsWith('utf-16') ? signature : new TextDecoder(name).encoding
+        if (signature && signature !== encoding) throw new RangeError()
+      }
+    }
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes)
+  } catch {
+    throw new BookError('Unsupported or invalid text encoding. Choose another EPUB.')
+  }
+}
+
+const namespaces = {
+  epub: 'http://www.idpf.org/2007/ops', opf: 'http://www.idpf.org/2007/opf',
+  dc: 'http://purl.org/dc/elements/1.1/', xlink: 'http://www.w3.org/1999/xlink',
+}
+const prefixes = new Map(Object.entries({
+  ...namespaces, xml: 'http://www.w3.org/XML/1998/namespace',
+}).map(([prefix, uri]) => [uri, prefix]))
+const understood = new Set([
+  '', namespaces.opf, namespaces.dc, 'urn:oasis:names:tc:opendocument:xmlns:container',
+  'http://www.w3.org/2001/04/xmlenc#', 'http://www.w3.org/1999/xhtml',
+  'http://www.daisy.org/z3986/2005/ncx/', 'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1998/Math/MathML',
+])
+
 function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
-  const utf16 = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
-    : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : undefined
-  const source = (utf16 ? new TextDecoder(utf16, { fatal: true }) : decoder).decode(bytes)
-  const parser = new SaxesParser()
+  const source = decodeXml(bytes)
+  const parser = new SaxesParser({ xmlns: true, additionalNamespaces: namespaces })
   Object.assign(parser.ENTITIES, entities)
   for (const [i, name] of latin1.entries()) parser.ENTITIES[name] = String.fromCharCode(0xa0 + i)
   const root: XmlNode = { tag: '', attrs: {}, children: [] }
@@ -88,10 +131,19 @@ function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
   parser.on('attribute', attr => {
     checkSize(++attributes <= 64 && attr.name.length <= 256 && attr.value.length <= 65536)
   })
-  parser.on('opentag', ({ name, attributes: attrs }) => {
+  parser.on('opentag', ({ name, attributes: source, local, uri }) => {
     checkSize(stack.length <= MAX_XML_DEPTH && name.length <= 256)
     attributes = 0
-    const tag = name.slice(name.lastIndexOf(':') + 1).toLowerCase()
+    const tag = understood.has(uri) ? local.toLowerCase() : 'foreign'
+    const attrs: Record<string, string> = {}
+    for (const attr of Object.values(source)) {
+      if (!attr.uri) {
+        if (!(attr.local in Object.prototype)) attrs[attr.local] = attr.value
+      } else {
+        const prefix = prefixes.get(attr.uri)
+        if (prefix) attrs[prefix + ':' + attr.local] = attr.value
+      }
+    }
     const node: XmlNode = { tag, attrs, children: [] }
     add(node)
     stack.push(node)
