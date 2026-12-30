@@ -16,6 +16,9 @@ import { el, initAppearance, initControls, initPanel, label, notify, setCover } 
 const reader = el('reader')
 const viewport = el('viewport')
 const article = el('content')
+const bookWarnings = document.createElement('div')
+bookWarnings.setAttribute('role', 'status')
+el('author').after(bookWarnings)
 const drawer = el('drawer', HTMLDialogElement)
 const prev = el('prev', HTMLButtonElement)
 const next = el('next', HTMLButtonElement)
@@ -108,6 +111,7 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   source = content
   article.lang = section.lang ?? (id === sampleId ? 'en' : 'und')
   article.dir = section.dir ?? 'ltr'
+  bookWarnings.textContent = book.warnings?.join(' ') ?? ''
   article.replaceChildren(content.cloneNode(true))
   stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()

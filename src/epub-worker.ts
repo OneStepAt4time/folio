@@ -1,6 +1,6 @@
 import { MAX_CHAPTERS, MAX_XML_NODES } from './epub-limits'
 import {
-  BookError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
+  BookError, LimitError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
   type Archive, type XmlNode,
 } from './epub-archive'
 
@@ -9,6 +9,7 @@ export interface Catalog {
   title: string
   author: string
   fingerprint: string
+  warnings: string[]
   cover?: Blob
   chapters: { title: string; path: string; lang?: string; dir?: string }[]
 }
@@ -31,13 +32,40 @@ function first(node: XmlNode, tag: string): XmlNode | undefined {
   return elements(node, tag).next().value
 }
 
-function text(node?: XmlNode): string {
-  return node?.children.map(child => typeof child === 'string' ? child : text(child)).join('') ?? ''
+function* strings(node: XmlNode): Generator<string> {
+  const stack = [node.children.values()]
+  while (stack.length) {
+    const child = stack.at(-1)?.next().value
+    if (child === undefined) stack.pop()
+    else if (typeof child === 'string') yield child
+    else stack.push(child.children.values())
+  }
+}
+
+function hasText(node: XmlNode) {
+  for (const text of strings(node)) if (/\S/u.test(text)) return true
+  return false
 }
 
 function label(node?: XmlNode) {
-  return text(node).replace(/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
-    .trim().replace(/\s+/gu, ' ').slice(0, 512)
+  let value = ''
+  let space = false
+  let remaining = 8192
+  if (!node) return value
+  for (const text of strings(node)) {
+    for (const char of text) {
+      if (--remaining < 0) return value
+      if (/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/u.test(char)) continue
+      if (/\s/u.test(char)) {
+        space = value.length > 0
+        continue
+      }
+      if (value.length + Number(space) + char.length > 512) return value
+      value += space ? ' ' + char : char
+      space = false
+    }
+  }
+  return value
 }
 
 function hasToken(list: string | undefined, token: string) {
@@ -46,7 +74,15 @@ function hasToken(list: string | undefined, token: string) {
 
 // The spine controls reading order. Use the EPUB 3 navigation document or
 // EPUB 2 NCX for labels. Either can omit front matter and notes.
-async function navigation(archive: Archive, nav?: string, ncx?: string) {
+async function navigation(archive: Archive, warnings: Set<string>, nav?: string, ncx?: string) {
+  async function optional(path: string) {
+    try {
+      return await archive.document(path, 'navigation')
+    } catch (error) {
+      warnings.add(error instanceof LimitError ? 'Navigation exceeds reader limits.' : 'Book navigation is unavailable.')
+      return undefined
+    }
+  }
   const titles = new Map<string, Map<string, string>>()
   const remember = (path: string, href: string | undefined, title: string) => {
     const ref = resolveRef(path, href)
@@ -55,16 +91,16 @@ async function navigation(archive: Archive, nav?: string, ncx?: string) {
     if (!anchors.has(ref.fragment)) anchors.set(ref.fragment, title)
     titles.set(ref.path, anchors)
   }
-  if (nav && archive.has(nav)) {
-    const doc = await archive.document(nav)
-    const menus = Array.from(elements(doc, 'nav'))
+  const menu = nav && await optional(nav)
+  if (nav && menu) {
+    const menus = Array.from(elements(menu, 'nav'))
     const toc = menus.find(m => hasToken(m.attrs['epub:type'], 'toc')) ?? menus[0]
     if (toc) {
       for (const a of elements(toc, 'a')) remember(nav, a.attrs.href, label(a))
     }
   }
-  if (!titles.size && ncx && archive.has(ncx)) {
-    const doc = await archive.document(ncx)
+  const doc = !titles.size && ncx && await optional(ncx)
+  if (ncx && doc) {
     for (const point of elements(doc, 'navpoint')) {
       remember(ncx, first(point, 'content')?.attrs.src, label(first(point, 'navlabel')))
     }
@@ -209,7 +245,7 @@ async function checkEncryption(archive: Archive, docs: Set<string>, items: Map<s
     const path = items.get(attrs.idref ?? '')
     if (path) reading.add(path)
   }
-  const encryption = await archive.document('META-INF/encryption.xml').catch(() => {
+  const encryption = await archive.document('META-INF/encryption.xml', 'control').catch(() => {
     throw new BookError('Folio could not verify this book’s protection. Choose a DRM-free EPUB.')
   })
   for (const { attrs } of elements(encryption, 'cipherreference')) {
@@ -248,24 +284,37 @@ async function picture(archive: Archive, path: string, mime: string, maxSide: nu
 }
 
 async function publication(archive: Archive) {
-  const container = await archive.document('META-INF/container.xml')
+  const warnings = new Set<string>()
+  if (archive.skipped) warnings.add('Some archive entries were ignored.')
+  const container = await archive.document('META-INF/container.xml', 'control')
   const root = first(container, 'rootfile')?.attrs['full-path']
   const opf = resolveRef('', root)?.path
   if (!opf) invalid()
-  const pkg = await archive.document(opf)
+  const reserved = new Set(['mimetype', 'META-INF/container.xml', 'META-INF/encryption.xml'])
+  const conflict = 'This EPUB assigns conflicting roles to the same file. Choose another copy.'
+  if (reserved.has(opf)) throw new BookError(conflict)
+  reserved.add(opf)
+  const pkg = await archive.document(opf, 'package')
   const metadata = first(pkg, 'metadata')
   const manifest = first(pkg, 'manifest')
   const spine = first(pkg, 'spine')
   if (!metadata || !manifest || !spine) invalid()
   const { items, docs, imageMime, cover, nav, ncx } = readManifest(opf, manifest, metadata)
+  for (const path of items.values()) {
+    if (reserved.has(path) || (docs.has(path) && imageMime.has(path))) throw new BookError(conflict)
+  }
   const defaults: XmlNode['attrs'] = { lang: language(label(first(metadata, 'language'))) ?? 'und' }
   languageAttributes(first(pkg, 'package')?.attrs ?? {}, defaults)
   await checkEncryption(archive, docs, items, spine)
-  const titles = await navigation(archive, nav, ncx)
+  const titles = await navigation(archive, warnings, nav, ncx)
   const chapters: Catalog['chapters'] = []
   const sources: SpineItem[] = []
   const seen = new Set<string>()
-  const localImage = (key: string) => archive.has(key) && imageMime.has(key)
+  const localImage = (key: string) => {
+    if (archive.hasImage(key) && imageMime.has(key)) return true
+    warnings.add('Some illustrations are unavailable.')
+    return false
+  }
 
   // XHTML files are the random-access unit in an EPUB. Keep a split document
   // only until another file is requested, even during a book-wide search.
@@ -303,7 +352,7 @@ async function publication(archive: Archive) {
       const parts = await load(item)
       const opening = parts[0]
       if (!opening) invalid()
-      if (parts.length === 1 && !text(opening.body).trim()) {
+      if (parts.length === 1 && !hasText(opening.body)) {
         const local = Array.from(elements(opening.body, 'img'), img => img.attrs.image).filter(Boolean)
         if (!local.length) continue
         if (local.length === 1 && local[0] && (cover === local[0] || (!cover && /cover/i.test(path)))) {
@@ -326,13 +375,15 @@ async function publication(archive: Archive) {
     title: label(first(metadata, 'title')) || 'Untitled',
     author: label(first(metadata, 'creator')) || 'Unknown author',
     fingerprint: archive.fingerprint,
+    warnings: Array.from(warnings),
     chapters,
   }
   const coverMime = coverPath && imageMime.get(coverPath)
   if (coverPath && coverMime) {
     // A damaged cover should not prevent reading the text.
     const thumbnail = await picture(archive, coverPath, coverMime, 320).catch(() => null)
-    if (thumbnail) {
+    if (!thumbnail) catalog.warnings.push('The cover is unavailable.')
+    else {
       catalog.cover = thumbnail
       // Keep reading positions compatible with editions that use the first
       // spine document solely to display their catalog cover.
@@ -389,8 +440,14 @@ async function respond(request: unknown) {
   invalid()
 }
 
+let expected = 0
+let busy = false
 self.onmessage = ({ data }: MessageEvent<unknown>) => {
-  respond(data).then(result => postMessage(result)).catch((error: unknown) => {
-    postMessage({ error: error instanceof BookError ? error.message : INVALID_EPUB })
-  })
+  const id = data instanceof File ? 0 : data && typeof data === 'object' && 'id' in data ? data.id : undefined
+  if (busy || id !== expected) return
+  busy = true
+  expected++
+  respond(data).then(result => postMessage({ id, result })).catch((error: unknown) => {
+    postMessage({ id, error: error instanceof BookError ? error.message : INVALID_EPUB })
+  }).finally(() => { busy = false })
 }

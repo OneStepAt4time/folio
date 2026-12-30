@@ -15,6 +15,7 @@ export class EpubSession {
   private pending = Promise.resolve()
   private stop: ((error: Error) => void) | undefined
   private closed = false
+  private nextId = 0
 
   close = () => {
     this.closed = true
@@ -37,6 +38,7 @@ export class EpubSession {
 
   private async exchange(input: Request) {
     const worker = this.worker
+    const id = this.nextId++
     const timeout = window.setTimeout(() => {
       this.stop?.(new SessionError('Reading took too long. Reopen the book and try another chapter.'))
       this.close()
@@ -49,11 +51,13 @@ export class EpubSession {
           this.close()
         }
         worker.onmessage = ({ data }: MessageEvent<unknown>) => {
-          if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') {
+          if (!data || typeof data !== 'object' || !('id' in data) || data.id !== id) return
+          if ('error' in data && typeof data.error === 'string') {
             reject(new Error(data.error))
-          } else resolve(data)
+          } else if ('result' in data) resolve(data.result)
+          else reject(new SessionError('Invalid reply from the EPUB reader.'))
         }
-        worker.postMessage(input)
+        worker.postMessage(input instanceof File ? input : { ...input, id })
       })
     } finally {
       clearTimeout(timeout)

@@ -1,7 +1,7 @@
 import { BlobReader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
 import { imageDimensionsFromData } from 'image-dimensions'
 import { SaxesParser } from 'saxes'
-import { MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, MiB } from './epub-limits'
+import { MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_WORK, MAX_XML_ATTRIBUTES, MAX_RECORDS, MiB, type XmlRole } from './epub-limits'
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const INVALID_EPUB = 'Invalid EPUB. Choose another file.'
@@ -9,9 +9,10 @@ export const PROTECTED_EPUB = 'This book is protected. Choose a DRM-free EPUB.'
 
 /** Only messages from this class are safe to display outside the worker. */
 export class BookError extends Error {}
+export class LimitError extends BookError {}
 
 function checkSize(valid: boolean): void {
-  if (!valid) throw new BookError('This EPUB exceeds the reader’s limits. Try a smaller or simpler book.')
+  if (!valid) throw new LimitError('This EPUB exceeds the reader’s limits. Try a smaller or simpler book.')
 }
 
 export function invalid(): never {
@@ -115,7 +116,11 @@ const understood = new Set([
   'http://www.w3.org/1998/Math/MathML',
 ])
 
-function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
+function xml(bytes: Uint8Array, role: XmlRole): XmlNode {
+  let work = MAX_XML_WORK[role]
+  let manifest = 0
+  let spine = 0
+  let links = 0
   const source = decodeXml(bytes)
   const parser = new SaxesParser({ xmlns: true, additionalNamespaces: namespaces })
   Object.assign(parser.ENTITIES, entities)
@@ -123,18 +128,23 @@ function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
   const root: XmlNode = { tag: '', attrs: {}, children: [] }
   const stack = [root]
   const add = (child: XmlNode | string) => {
-    checkSize(--budget.nodes >= 0)
+    checkSize(--work >= 0)
     stack.at(-1)?.children.push(child)
   }
   let attributes = 0
+  let totalAttributes = 0
   parser.on('doctype', value => { if (value.includes('[')) invalid() })
   parser.on('attribute', attr => {
-    checkSize(++attributes <= 64 && attr.name.length <= 256 && attr.value.length <= 65536)
+    checkSize(--work >= 0 && ++totalAttributes <= MAX_XML_ATTRIBUTES
+      && ++attributes <= 64 && attr.name.length <= 256 && attr.value.length <= 65536)
   })
   parser.on('opentag', ({ name, attributes: source, local, uri }) => {
     checkSize(stack.length <= MAX_XML_DEPTH && name.length <= 256)
     attributes = 0
     const tag = understood.has(uri) ? local.toLowerCase() : 'foreign'
+    if (role === 'package' && tag === 'item') checkSize(++manifest <= MAX_RECORDS)
+    if (role === 'package' && tag === 'itemref') checkSize(++spine <= MAX_RECORDS)
+    if (role === 'navigation' && (tag === 'a' || tag === 'navpoint')) checkSize(++links <= MAX_RECORDS)
     const attrs: Record<string, string> = {}
     for (const attr of Object.values(source)) {
       if (!attr.uri) {
@@ -175,11 +185,15 @@ export async function openArchive(file: File) {
   try {
     const files = new Map<string, FileEntry>()
     let count = 0
+    let skipped = false
     for await (const entry of zip.getEntriesGenerator()) {
-      checkSize(++count <= 8192)
-      if (entry.encrypted) throw new BookError(PROTECTED_EPUB)
+      checkSize(++count <= MAX_RECORDS)
       const path = entry.filename.normalize('NFC')
-      if (entry.symlink || !safePath(entry.directory ? path.replace(/\/$/, '') : path)) invalid()
+      if (entry.symlink || !safePath(entry.directory ? path.replace(/\/$/, '') : path)) {
+        if (path === 'META-INF/encryption.xml') invalid()
+        skipped = true
+        continue
+      }
       if (entry.directory) continue
       if (files.has(path)) invalid()
       const { uncompressedSize: size, compressedSize: packed } = entry
@@ -195,29 +209,37 @@ export async function openArchive(file: File) {
     const directory = await file.slice(directoryOffset, directoryOffset + directoryLength).arrayBuffer()
     const digest = await crypto.subtle.digest('SHA-256', directory)
     const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-    const archive = new Archive(files, fingerprint)
+    const archive = new Archive(files, fingerprint, skipped)
     if (decoder.decode(await archive.read('mimetype', 64)).trim() !== 'application/epub+zip') invalid()
     return archive
   } catch (error) {
-    await zip.close()
+    // The failed session's worker will be terminated. Keep the primary
+    // diagnostic even if the underlying reader also fails to release.
+    await zip.close().catch(() => undefined)
     throw error
   }
 }
 
 export class Archive {
-  constructor(private readonly files: Map<string, FileEntry>, readonly fingerprint: string) {}
+  constructor(private readonly files: Map<string, FileEntry>, readonly fingerprint: string, readonly skipped: boolean) {}
 
   has(path: string) {
     return this.files.has(path)
   }
 
-  async read(path: string, limit: number) {
+  hasImage(path: string) {
+    const file = this.files.get(path)
+    return !!file && !file.encrypted && file.uncompressedSize <= MAX_IMAGE_BYTES
+  }
+
+  async read(path: string, limit: number, ratio = 200) {
     const item = this.files.get(path)
     if (!item) invalid()
+    if (item.encrypted) throw new BookError(PROTECTED_EPUB)
     // Each operation has its own budget. Reading the same chapter twice
     // must cost no more memory than the first read.
     checkSize(item.uncompressedSize <= limit && item.compressedSize <= limit + MiB
-      && item.uncompressedSize <= item.compressedSize * 200)
+      && item.uncompressedSize <= item.compressedSize * ratio)
     const bytes = new Uint8Array(item.uncompressedSize)
     let offset = 0
     await item.getData(new WritableStream<Uint8Array>({
@@ -231,9 +253,11 @@ export class Archive {
     return bytes
   }
 
-  async document(path: string) {
-    const bytes = await this.read(path, 4 * MiB)
-    return xml(bytes, { nodes: MAX_XML_NODES })
+  async document(path: string, role: XmlRole = 'chapter') {
+    // XML also has independent node, attribute, record and depth budgets.
+    // Repetitive markup can compress much better than already encoded images.
+    const bytes = await this.read(path, 4 * MiB, 2048)
+    return xml(bytes, role)
   }
 
   async image(path: string, mime: string) {

@@ -6,6 +6,7 @@ import type { Catalog, ChapterData } from './epub-worker'
 export interface Book {
   title: string
   author: string
+  warnings?: string[]
   cover?: Blob
   chapters: Catalog['chapters']
   /** Clone before mounting. Appending a DocumentFragment consumes it. */
@@ -37,6 +38,8 @@ function isCatalog(value: unknown): value is Catalog {
   return !!value && typeof value === 'object'
     && 'title' in value && typeof value.title === 'string'
     && 'author' in value && typeof value.author === 'string'
+    && 'warnings' in value && Array.isArray(value.warnings) && value.warnings.length <= 16
+    && value.warnings.every((warning: unknown) => typeof warning === 'string' && warning.length <= 256)
     && 'fingerprint' in value && typeof value.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprint)
     && (!('cover' in value) || (value.cover instanceof Blob && value.cover.size <= MAX_IMAGE_BYTES))
     && 'chapters' in value && Array.isArray(value.chapters)
@@ -125,6 +128,7 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
       return { index, content: cached }
     }
     const result = await session.request(fragment ? { chapter: index, fragment } : { chapter: index }, signal)
+    signal?.throwIfAborted()
     if (!isChapter(result)) throw new Error('Folio could not read this chapter.')
     const chapter = catalog.chapters[result.index]
     if (!chapter || chapter.path !== catalog.chapters[index]?.path) throw new Error('Invalid chapter destination.')
@@ -163,6 +167,7 @@ export async function parseEpub(file: File, signal?: AbortSignal): Promise<Impor
   signal?.addEventListener('abort', session.close, { once: true })
   try {
     const catalog = await session.request(file, signal)
+    signal?.throwIfAborted()
     if (!isCatalog(catalog)) throw new Error('Folio could not open this book. Try another EPUB.')
     return reader(catalog, session)
   } catch (error) {

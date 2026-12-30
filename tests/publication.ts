@@ -11,13 +11,14 @@ interface Package {
   root?: string
   bookType?: string
   packageAttrs?: string
+  store?: string[]
 }
 
 /** Small, deterministic local packages. Overrides can supply non-UTF-8 bytes. */
 export async function publication({
   metadata = '<title>Voyage</title>', manifest = '', spine = '<itemref idref="a"/>',
   body = '<p>Leaving port</p>', files = {},
-  root = 'Book/package.opf', bookType = 'application/xhtml+xml', packageAttrs = '',
+  root = 'Book/package.opf', bookType = 'application/xhtml+xml', packageAttrs = '', store = [],
 }: Package = {}) {
   const zip = new ZipWriter(new Uint8ArrayWriter(), {
     useWebWorkers: false, lastModDate: new Date('2024-01-01T00:00:00Z'),
@@ -33,7 +34,8 @@ export async function publication({
     ...files,
   }
   for (const [path, content] of Object.entries(resources)) {
-    await zip.add(path, typeof content === 'string' ? new TextReader(content) : new Uint8ArrayReader(content))
+    await zip.add(path, typeof content === 'string' ? new TextReader(content) : new Uint8ArrayReader(content),
+      { level: store.includes(path) ? 0 : 6 })
   }
   return { name: 'voyage.epub', mimeType, buffer: Buffer.from(await zip.close()) }
 }
