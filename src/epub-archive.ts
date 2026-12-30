@@ -1,0 +1,191 @@
+import { BlobReader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
+import { imageDimensionsFromData } from 'image-dimensions'
+import { SaxesParser } from 'saxes'
+import { MAX_FILE_BYTES, MAX_XML_DEPTH, MiB, TOO_LARGE_MESSAGE } from './epub-limits'
+
+const decoder = new TextDecoder('utf-8', { fatal: true })
+export const INVALID_EPUB = 'Invalid EPUB. Choose another file.'
+export const PROTECTED_EPUB = 'This book is protected. Choose a DRM-free EPUB.'
+
+/** Only messages from this class are safe to display outside the worker. */
+export class BookError extends Error {}
+
+function checkSize(valid: boolean): void {
+  if (!valid) throw new BookError('This EPUB exceeds the reader’s limits. Try a smaller or simpler book.')
+}
+
+export function invalid(): never {
+  throw new BookError(INVALID_EPUB)
+}
+
+function safePath(path: string): boolean {
+  return path.length <= 2048 && !/[\\:\p{Cc}]/u.test(path)
+    && path.split('/').every(part => part && part !== '.' && part !== '..')
+}
+
+/** Resolve a link relative to its source file. Reject references outside the archive. */
+export function resolveRef(from: string, href?: string) {
+  if (!href || href.length > 4096) return
+  const hash = href.indexOf('#')
+  const target = hash < 0 ? href : href.slice(0, hash)
+  try {
+    const ref = decodeURIComponent(target.split('?', 1)[0] ?? '')
+    const fragment = hash < 0 ? '' : decodeURIComponent(href.slice(hash + 1))
+    if (!ref) return { path: from, fragment }
+    const parts = from.split('/').slice(0, -1)
+    for (const part of ref.split('/')) {
+      if (part === '..') {
+        if (!parts.pop()) return
+      } else if (part !== '.') {
+        parts.push(part)
+      }
+    }
+    const path = parts.join('/').normalize('NFC')
+    if (safePath(path)) return { path, fragment }
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error
+  }
+}
+
+export interface XmlNode {
+  tag: string
+  attrs: Record<string, string>
+  children: (XmlNode | string)[]
+}
+
+// Older XHTML books may use HTML entities. Register these names locally.
+// Saxes does not fetch external DTDs, and we reject internal DTD subsets.
+const entities = {
+  hellip: '…', ndash: '–', mdash: '—', bull: '•', euro: '€', trade: '™', dagger: '†', Dagger: '‡',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', lsaquo: '‹', rsaquo: '›', sbquo: '‚', bdquo: '„',
+  emsp: '\u2003', ensp: '\u2002', thinsp: '\u2009', OElig: 'Œ', oelig: 'œ', Yuml: 'Ÿ',
+}
+// ISO 8859-1 names in code point order, U+00A0 to U+00FF (HTML 4 §24.2).
+const latin1 = [
+  'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr',
+  'deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest',
+  'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml',
+  'ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig',
+  'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml',
+  'eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml',
+].join(' ').split(' ')
+
+function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
+  const utf16 = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
+    : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : undefined
+  const source = (utf16 ? new TextDecoder(utf16, { fatal: true }) : decoder).decode(bytes)
+  const parser = new SaxesParser()
+  Object.assign(parser.ENTITIES, entities)
+  for (const [i, name] of latin1.entries()) parser.ENTITIES[name] = String.fromCharCode(0xa0 + i)
+  const root: XmlNode = { tag: '', attrs: {}, children: [] }
+  const stack = [root]
+  const add = (child: XmlNode | string) => {
+    checkSize(--budget.nodes >= 0)
+    stack.at(-1)?.children.push(child)
+  }
+  let attributes = 0
+  parser.on('doctype', value => { if (value.includes('[')) invalid() })
+  parser.on('attribute', attr => {
+    checkSize(++attributes <= 64 && attr.name.length <= 256 && attr.value.length <= 65536)
+  })
+  parser.on('opentag', ({ name, attributes: attrs }) => {
+    checkSize(stack.length <= MAX_XML_DEPTH && name.length <= 256)
+    attributes = 0
+    const tag = name.slice(name.lastIndexOf(':') + 1).toLowerCase()
+    const node: XmlNode = { tag, attrs, children: [] }
+    add(node)
+    stack.push(node)
+  })
+  parser.on('closetag', () => { stack.pop() })
+  parser.on('text', add)
+  parser.on('cdata', add)
+  parser.write(source).close()
+  return root
+}
+
+/**
+ * Check every ZIP entry before opening the package. The directory sets a
+ * maximum output budget, which Archive.read enforces again during inflation.
+ * The callback owns the archive only until it returns or throws.
+ */
+export async function readArchive<T>(file: File, parse: (archive: Archive) => Promise<T>): Promise<T> {
+  if (file.size > MAX_FILE_BYTES) throw new BookError(TOO_LARGE_MESSAGE)
+  const magic = new DataView(await file.slice(0, 4).arrayBuffer())
+  if (magic.byteLength !== 4 || magic.getUint32(0) !== 0x504b0304) invalid()
+  const zip = new ZipReader(new BlobReader(file), {
+    useWebWorkers: false, checkCrc32: true, checkOverlappingEntry: true, strictness: 'strict',
+  })
+  try {
+    const files = new Map<string, FileEntry>()
+    let remaining = 192 * MiB
+    let count = 0
+    for await (const entry of zip.getEntriesGenerator()) {
+      checkSize(++count <= 8192)
+      if (entry.encrypted) throw new BookError(PROTECTED_EPUB)
+      const path = entry.filename.normalize('NFC')
+      if (entry.symlink || !safePath(entry.directory ? path.replace(/\/$/, '') : path)) invalid()
+      if (entry.directory) continue
+      if (files.has(path)) invalid()
+      const { uncompressedSize: size, compressedSize: packed } = entry
+      checkSize(Number.isSafeInteger(size) && size >= 0 && size <= remaining
+        && Number.isSafeInteger(packed) && packed <= file.size && size <= packed * 200)
+      remaining -= size
+      files.set(path, entry)
+    }
+    const archive = new Archive(files)
+    if (decoder.decode(await archive.read('mimetype', 64)).trim() !== 'application/epub+zip') invalid()
+    return await parse(archive)
+  } finally {
+    await zip.close()
+  }
+}
+
+export class Archive {
+  private readonly files: Map<string, FileEntry>
+  private readonly budget = { nodes: 300_000 }
+  private xmlBytes = 24 * MiB
+
+  constructor(files: Map<string, FileEntry>) {
+    this.files = files
+  }
+
+  has(path: string) {
+    return this.files.has(path)
+  }
+
+  async read(path: string, limit: number) {
+    const item = this.files.get(path)
+    if (!item) invalid()
+    // Each entry can be consumed once. Meter the actual output against the
+    // already budgeted size before accepting a single chunk from the inflater.
+    this.files.delete(path)
+    checkSize(item.uncompressedSize <= limit)
+    const bytes = new Uint8Array(item.uncompressedSize)
+    let offset = 0
+    await item.getData(new WritableStream<Uint8Array>({
+      write(chunk) {
+        checkSize(chunk.byteLength <= bytes.length - offset)
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+      },
+    }))
+    if (offset !== bytes.length) invalid()
+    return bytes
+  }
+
+  async document(path: string) {
+    const bytes = await this.read(path, Math.min(this.xmlBytes, 4 * MiB))
+    this.xmlBytes -= bytes.length
+    return xml(bytes, this.budget)
+  }
+
+  async image(path: string, mime: string) {
+    if (!this.files.has(path)) return
+    const bytes = await this.read(path, 16 * MiB)
+    const size = imageDimensionsFromData(bytes)
+    if (!size || 'image/' + size.type !== mime) return
+    checkSize(size.width > 0 && size.height > 0 && size.width <= 16_384 && size.height <= 16_384
+      && size.width * size.height <= 24_000_000)
+    return new Blob([bytes], { type: mime })
+  }
+}

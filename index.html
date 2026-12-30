@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fffdf9">
+  <meta name="description" content="Read EPUB books offline in your browser. Open a file, search chapters, and save your place on this device.">
+  <title>Folio · EPUB reader</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23bb4f28' d='M1 6Q10 6 15 11V29Q10 24 1 24M17 11Q22 6 31 6V24Q22 24 17 29'/%3E%3C/svg%3E">
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+  <a class="skip" href="#reader">Skip to the book</a>
+  <header id="toolbar">
+    <div class="brand-area">
+      <div class="brand">
+        <svg width="36" height="34" viewBox="0 0 38 34" fill="currentColor" aria-hidden="true">
+          <path d="M1 7c7 .4 12 3 16.7 7v17C13 27 8 25 1 24.7zM37 7c-7 .4-12 3-16.7 7v17C25 27 30 25 37 24.7z"/>
+          <path d="M7 1c5.4 1.4 9 4.2 11 8v2.5C14.3 8.3 11 6.8 7 5.6zM31 1c-5.4 1.4-9 4.2-11 8v2.5C23.7 8.3 27 6.8 31 5.6z"/>
+        </svg>Folio
+      </div>
+      <button id="panel" aria-controls="sidebar" aria-expanded="true" aria-label="Hide sidebar" data-icon="PanelLeft"></button>
+    </div>
+    <div class="tools">
+      <button id="library" aria-label="Library" data-icon="LibraryBig"><span>Library</span></button>
+      <button id="search" aria-label="Search book" data-icon="Search"></button>
+      <button id="appearance" aria-label="Reading settings" popovertarget="settings">Aa</button>
+      <button id="bookmark" aria-label="Add bookmark" aria-pressed="false" data-icon="Bookmark"></button>
+      <button id="expand" aria-label="Enter full screen" data-icon="Maximize"></button>
+      <span class="divider"></span>
+      <button id="open" class="primary" data-icon="Plus" aria-label="Open EPUB"><span>Open EPUB</span></button>
+      <input type="file" id="file" hidden accept=".epub,application/epub+zip">
+    </div>
+  </header>
+
+  <aside id="sidebar" aria-label="Book navigation">
+    <section class="book-info" aria-label="Current book">
+      <div id="cover"></div>
+      <div><h1 id="book-title"></h1><p id="author"></p></div>
+      <button id="close-drawer" aria-label="Close sidebar" data-icon="X"></button>
+    </section>
+    <div class="tabs">
+      <button id="index" aria-pressed="true" data-icon="List">Contents</button>
+      <button id="saved" aria-pressed="false" data-icon="Bookmark">Bookmarks</button>
+    </div>
+    <nav id="chapters" aria-label="Table of contents"></nav>
+    <section id="marks" aria-label="Bookmarks" hidden></section>
+  </aside>
+
+  <main id="reader" tabindex="-1" aria-label="Reader">
+    <div id="stage">
+      <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft"></button>
+      <div id="viewport"><article id="content"></article></div>
+      <button id="next" class="turn" aria-label="Next page" data-icon="ChevronRight"></button>
+    </div>
+    <footer>
+      <span id="chapter-count"></span>
+      <input id="progress" type="range" min="1" max="1" value="1" aria-label="Page in chapter">
+      <span id="page-count" aria-live="polite"></span>
+    </footer>
+  </main>
+
+  <dialog id="drawer" aria-label="Contents and bookmarks"></dialog>
+
+  <section id="settings" popover aria-label="Reading settings">
+    <div class="row"><h2>Reading settings</h2><button aria-label="Close settings" data-icon="X" popovertarget="settings" popovertargetaction="hide"></button></div>
+    <div class="row">
+      <label for="font">Font</label>
+      <select id="font">
+        <option value="serif">Source Serif</option>
+        <option value="georgia">Georgia</option>
+        <option value="sans">DM Sans</option>
+      </select>
+    </div>
+    <div class="row"><span>Font size</span><div class="stepper">
+      <button id="smaller" aria-label="Decrease font size" data-icon="Minus"></button>
+      <output id="size"></output>
+      <button id="larger" aria-label="Increase font size" data-icon="Plus"></button>
+    </div></div>
+    <div class="row"><label for="leading">Line spacing</label>
+      <select id="leading">
+        <option value="1.4">Compact</option>
+        <option value="1.65">Normal</option>
+        <option value="1.95">Loose</option>
+      </select>
+    </div>
+    <fieldset><legend>Theme</legend>
+      <div class="themes">
+        <button data-theme="paper">Light</button>
+        <button data-theme="sand">Sepia</button>
+        <button data-theme="night">Dark</button>
+      </div>
+    </fieldset>
+    <button id="reset">Reset settings</button>
+  </section>
+
+  <dialog id="find" aria-labelledby="find-label">
+    <div class="row"><h2 id="find-label"><label for="query">Search book</label></h2>
+      <button data-close aria-label="Close search" data-icon="X"></button></div>
+    <input id="query" type="search" maxlength="160" placeholder="Word or phrase" autocomplete="off" autofocus>
+    <p id="matches" role="status"></p>
+    <div id="results" class="scroll-list"></div>
+  </dialog>
+  <dialog id="shelf" aria-labelledby="library-title">
+    <div class="row"><h2 id="library-title">Library</h2>
+      <button data-close aria-label="Close library" data-icon="X"></button></div>
+    <p>Your books stay in this browser. Drag an EPUB into the window to add it to your library.</p>
+    <div id="books" class="scroll-list"></div>
+    <button class="primary" id="add" data-icon="Plus">Open EPUB</button>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="remove-title">
+    <h2 id="remove-title">Remove book?</h2>
+    <p id="remove-message"></p>
+    <div class="row"><button data-close>Cancel</button><button class="primary" id="remove">Remove book</button></div>
+  </dialog>
+  <div id="notice" role="status"></div>
+  <div id="drop" hidden>Drop an EPUB here</div>
+  <noscript>Enable JavaScript in your browser to read books with Folio.</noscript>
+</body>
+</html>
