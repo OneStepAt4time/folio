@@ -6,6 +6,12 @@ export interface Entry {
   title: string
   author: string
   fingerprint?: string
+  identifier?: string
+  edition?: string
+  language?: string
+  series?: string
+  sequence?: number
+  subtitle?: string
   detached?: boolean
   added?: number
   opened?: number
@@ -98,11 +104,11 @@ function clearLegacyCurrent() {
   if (legacy('current') !== null) remember('current', null)
 }
 
-export async function selectBook(id: string, epoch: number, signal: AbortSignal) {
+export async function selectBook(id: string, epoch: number, signal: AbortSignal, updated?: Entry) {
   await transaction('readwrite', q => guard(q, id, epoch, () => {
     if (id !== sampleId) q.get('books', id, entry => {
       if (!isEntry(id, entry)) throw new MissingBook()
-      q.store('books').put({ ...entry, opened: Date.now() }, id)
+      q.store('books').put({ ...entry, ...updated, opened: Date.now() }, id)
     })
     q.store('settings').put(id, 'current')
   }), signal)
@@ -118,11 +124,22 @@ export async function repairCurrent(id: string) {
   if (legacy('current') === id) remember('current', null)
 }
 
-export async function deleteBook(id: string, onlyBatch?: string) {
+export async function deleteBook(id: string, onlyBatch?: string, damaged = false) {
   let epoch = 0
   await transaction('readwrite', q => {
     q.get('files', id, value => {
       if (onlyBatch && (!isManifest(value) || value.batch !== onlyBatch)) return
+      if (damaged) q.get('books', id, entry => {
+        if (isEntry(id, entry) && (value !== undefined || entry.detached)) {
+          throw new DOMException('Record repaired in another tab', 'InvalidStateError')
+        }
+      })
+      if (!/^[0-9a-f]{64}$/.test(id)) {
+        // Invalid keys can coincide with reserved settings or the sample.
+        // Never allow them to select state or a chunk range for deletion.
+        for (const name of ['books', 'covers', 'files'] as const) q.store(name).delete(id)
+        return
+      }
       q.get('settings', 'generation', generation => {
         epoch = typeof generation === 'number' ? generation + 1 : 1
         q.store('settings').put(epoch, 'generation')
@@ -143,28 +160,63 @@ export async function deleteBook(id: string, onlyBatch?: string) {
   }
 }
 
+export function metadata(source: Entry) {
+  const { id, title, author } = source
+  const item: Entry = { id, title, author }
+  for (const field of ['fingerprint', 'edition', 'identifier', 'subtitle', 'series', 'language'] as const) {
+    if (source[field]) item[field] = source[field]
+  }
+  for (const field of ['added', 'opened', 'sequence'] as const) {
+    if (source[field] !== undefined) item[field] = source[field]
+  }
+  return item
+}
+
+function short(value: unknown) {
+  return typeof value === 'string' && value.length <= 1024
+}
+
 export function isEntry(key: unknown, value: unknown): value is Entry {
   return isFileId(key) && !!value && typeof value === 'object'
     && 'id' in value && value.id === key
     && (!('fingerprint' in value) || isFileId(value.fingerprint))
-    && 'title' in value && typeof value.title === 'string'
-    && 'author' in value && typeof value.author === 'string'
+    && 'title' in value && short(value.title)
+    && 'author' in value && typeof value.author === 'string' && value.author.length <= 4096
+    && (!('identifier' in value) || short(value.identifier))
+    && (!('edition' in value) || isFileId(value.edition))
+    && (!('series' in value) || short(value.series))
+    && (!('subtitle' in value) || short(value.subtitle))
+    && (!('language' in value) || short(value.language))
+    && (!('sequence' in value) || Number.isFinite(value.sequence))
     && (!('detached' in value) || typeof value.detached === 'boolean')
-    && (!('opened' in value) || typeof value.opened === 'number')
-    && (!('added' in value) || typeof value.added === 'number')
+    && (!('opened' in value) || Number.isSafeInteger(value.opened))
+    && (!('added' in value) || Number.isSafeInteger(value.added))
 }
 
-export async function listBooks() {
+export async function listBooks(checkFiles = false) {
   const entries: Entry[] = []
+  const damaged = new Set<string>()
+  const keys = new Set<string>()
   await transaction('readonly', q => {
     q.on(q.store('books').openCursor(), row => {
       if (!row) return
       const value: unknown = row.value
-      if (isEntry(row.key, value)) entries.push(value)
+      if (isEntry(row.key, value)) entries.push({ ...metadata(value), detached: value.detached === true })
+      else if (typeof row.key === 'string') damaged.add(row.key)
       row.continue()
     })
+    // Only top-level keys, never files, manifests or chunk values.
+    if (checkFiles) q.on(q.store('files').getAllKeys(IDBKeyRange.bound('', [], false, true)), ids => {
+      for (const id of ids) if (typeof id === 'string') keys.add(id)
+    })
   })
-  return entries
+  const books = checkFiles ? entries.filter(entry => {
+    if (keys.delete(entry.id) || entry.detached) return true
+    damaged.add(entry.id)
+    return false
+  }) : entries
+  for (const id of keys) damaged.add(id)
+  return { books, damaged: [...damaged] }
 }
 
 export class MissingBook extends Error {
@@ -210,7 +262,7 @@ async function sameFile(a: File, b: File, signal: AbortSignal) {
 /** Older catalog entries use whole-file IDs. Match those by title and
  * author first so their existing progress survives an upgrade or rename. */
 export async function identify(file: File, book: { title: string; author: string; fingerprint: string }, signal: AbortSignal) {
-  const entries = await listBooks().catch(() => [])
+  const { books: entries } = await listBooks().catch(() => ({ books: [] }))
   for (const entry of entries) {
     signal.throwIfAborted()
     const candidate = entry.fingerprint ? entry.fingerprint === book.fingerprint

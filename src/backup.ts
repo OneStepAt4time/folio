@@ -1,4 +1,4 @@
-import { isEntry, type Entry } from './catalog'
+import { isEntry, metadata, type Entry } from './catalog'
 import { storageMessage, transaction } from './database'
 import { MiB } from './epub-limits'
 import {
@@ -60,12 +60,7 @@ function validate(data: unknown): Backup {
     const item: BackupItem = { id }
     if ('entry' in value) {
       if (!isEntry(id, value.entry)) reject()
-      const { title, author, fingerprint, added, opened } = value.entry
-      if (title.length > 1024 || author.length > 4096) reject()
-      item.entry = { id, title, author }
-      if (fingerprint) item.entry.fingerprint = fingerprint
-      if (added) item.entry.added = added
-      if (opened) item.entry.opened = opened
+      item.entry = metadata(value.entry)
     }
     if ('reading' in value) {
       item.reading = readState(value.reading)

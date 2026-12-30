@@ -2,20 +2,19 @@ import './library.css'
 import { initBackup } from './backup'
 import { storageUsage } from './usage'
 import { parseEpub, type Book } from './epub'
-import sampleCover from './cover.webp'
+import { initShelf } from './shelf'
 import {
-  deleteBook, getFile, identify, listBooks, MissingBook, putBook, repairCurrent, selectBook, type Entry,
+  deleteBook, getFile, identify, metadata, MissingBook, putBook, repairCurrent, selectBook, type Entry,
 } from './catalog'
 import { storageMessage } from './database'
 import { activate, generation, prepare, recent, Removed, sampleId, status, watchState } from './storage'
-import { el, notify, textElement, setCover, removeButton } from './ui'
+import { el, notify } from './ui'
 
 export function initLibrary(sample: Book, display: (id: string, book: Book) => void,
   initialId?: string, refresh: (id: string) => void = () => undefined) {
   const file = el('file', HTMLInputElement)
   const shelf = el('shelf', HTMLDialogElement)
   const dialog = el('confirm', HTMLDialogElement)
-  const books = el('books')
   const drop = el('drop')
   const progress = el('import-progress')
   const panel = el('import')
@@ -75,13 +74,13 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       const { location } = await prepare(id, book.chapters.length, epoch, stored,
         !('legacyCompatible' in book) || book.legacyCompatible !== false)
       await book.read(location.chapter, signal)
-      if (stored) await selectBook(id, epoch, signal)
+      const entry = metadata({ ...book, id })
+      if (stored) await selectBook(id, epoch, signal, entry)
       signal.throwIfAborted()
       signal.removeEventListener('abort', book.close)
       show(id, book)
       if (stored) return
       // The book remains usable while one bounded chunk at a time is saved.
-      const entry: Entry = { id, title: book.title, author: book.author, fingerprint: book.fingerprint }
       temporary.set(id, entry)
       progress.textContent = 'Saving book…'
       try {
@@ -141,7 +140,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     else notify('Opening cancelled.')
   }
 
-  function confirmDelete(entry: Entry) {
+  function confirmDelete(entry: Entry, damaged: boolean) {
     const remove = el('remove', HTMLButtonElement)
     const message = el('remove-message')
     message.textContent = `Remove “${entry.title}” and its bookmarks from this browser? Your original file will stay on your device.`
@@ -149,7 +148,8 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       remove.disabled = true
       const active = current === entry.id
       if (target === entry.id) stop()
-      deleteBook(entry.id).then(() => {
+      deleteBook(entry.id, undefined, damaged).then(() => {
+        if (damaged && shelf.open) renderShelf()
         if (!dialog.open) return
         dialog.close()
         if (active) el('library').focus()
@@ -163,48 +163,12 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
     dialog.showModal()
   }
 
-  function renderEntry(entry: Entry) {
-    const row = document.createElement('div')
-    const button = document.createElement('button')
-    const cover = document.createElement('div')
-    if (entry.id === sampleId) setCover(cover, sampleCover)
-    else setCover(cover, undefined)
-    const label = document.createElement('span')
-    label.append(textElement('strong', entry.title), textElement('span', entry.author))
-    if (entry.id === current) button.setAttribute('aria-current', 'true')
-    button.append(cover, label)
-    if (entry.detached) label.append(textElement('span', 'Reopen original EPUB'))
-    button.onclick = () => entry.detached ? file.click() : open(entry.id)
-    row.append(button)
-    if (entry.id !== sampleId) {
-      row.append(removeButton(`Remove ${entry.title}`, () => confirmDelete(entry)))
-    }
-    books.append(row)
-  }
-
-  let shelfRequest = 0
-  function renderShelf() {
-    const request = ++shelfRequest
-    clearShelf()
-    renderEntry({ id: sampleId, title: sample.title, author: sample.author })
-    listBooks().then(entries => {
-      if (shelf.open && request === shelfRequest) entries.forEach(renderEntry)
-    }).catch(() => {
-      if (shelf.open && request === shelfRequest) {
-        books.append(textElement('p', 'Your library is unavailable. You can still open an EPUB from this device.'))
-      }
-    })
-  }
-  function clearShelf() {
-    books.replaceChildren()
-  }
+  const renderShelf = initShelf({ id: sampleId, title: sample.title, author: sample.author },
+    open, () => current, confirmDelete, () => file.click())
   el('library').onclick = () => {
     shelf.showModal()
     void storageUsage(false)
     renderShelf()
-  }
-  shelf.onclose = () => {
-    if (!shelf.open) clearShelf()
   }
   el('add').onclick = el('open').onclick = () => file.click()
   file.onchange = () => {
