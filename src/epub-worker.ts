@@ -10,7 +10,7 @@ export interface Catalog {
   author: string
   fingerprint: string
   cover?: Blob
-  chapters: { title: string; path: string }[]
+  chapters: { title: string; path: string; lang?: string; dir?: string }[]
 }
 
 export interface ChapterData {
@@ -79,7 +79,7 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
   const title = titles?.values().next().value
   if (!titles || titles.size < 2) return [{ body, title }]
   const parts = Array.from(titles.values(), (name): { title: string; body: XmlNode } => ({
-    title: name, body: { tag: 'body', attrs: {}, children: [] },
+    title: name, body: { tag: 'body', attrs: { ...body.attrs }, children: [] },
   }))
   const positions = new Map(Array.from(titles.keys(), (key, index) => [key, index]))
   const opening = parts[0]
@@ -103,7 +103,9 @@ function sections(body: XmlNode, titles?: Map<string, string>) {
         stack = [part.body]
         for (const node of ancestors) {
           if (++copies > MAX_XML_NODES) invalid()
-          const wrapper: XmlNode = { tag: node.tag, attrs: {}, children: [] }
+          const attrs = { ...node.attrs }
+          delete attrs.id
+          const wrapper: XmlNode = { tag: node.tag, attrs, children: [] }
           stack.at(-1)?.children.push(wrapper)
           stack.push(wrapper)
         }
@@ -123,6 +125,22 @@ const omit = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template'
   'input', 'textarea', 'button', 'select', 'source', 'audio', 'video', 'canvas', 'title', 'desc'])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
 
+function language(tag?: string) {
+  if (!tag || tag.length > 64) return
+  try {
+    return Intl.getCanonicalLocales(tag)[0]
+  } catch {
+    return undefined
+  }
+}
+
+function languageAttributes(source: XmlNode['attrs'], target: XmlNode['attrs']) {
+  const lang = language(source['xml:lang'] ?? source.lang)
+  const dir = source.dir?.toLowerCase()
+  if (lang) target.lang = lang
+  if (dir === 'ltr' || dir === 'rtl' || dir === 'auto') target.dir = dir
+}
+
 // Emit a data tree. No source attribute, style or URL is copied wholesale.
 // In particular, SVG wrappers contribute their raster <image> only.
 function content(node: XmlNode, path: string, localImage: (key: string) => boolean): XmlNode {
@@ -130,6 +148,7 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
   const attrs: Record<string, string> = {}
   const children: XmlNode['children'] = []
   const tag = node.tag === 'image' ? 'img' : node.tag
+  languageAttributes(source, attrs)
   const id = source.id ?? source['xml:id'] ?? (tag === 'a' ? source.name : undefined)
   if (id && id.length <= 2048) attrs.id = id
   if (tag === 'img') {
@@ -232,6 +251,8 @@ async function publication(archive: Archive) {
   const spine = first(pkg, 'spine')
   if (!metadata || !manifest || !spine) invalid()
   const { items, docs, imageMime, cover, nav, ncx } = readManifest(opf, manifest, metadata)
+  const defaults: XmlNode['attrs'] = { lang: language(label(first(metadata, 'language'))) ?? 'und' }
+  languageAttributes(first(pkg, 'package')?.attrs ?? {}, defaults)
   await checkEncryption(archive, docs)
   const titles = await navigation(archive, nav, ncx)
   const chapters: Catalog['chapters'] = []
@@ -247,6 +268,9 @@ async function publication(archive: Archive) {
     previous = undefined
     const doc = await archive.document(item.path)
     const body = content(first(doc, 'body') ?? invalid(), item.path, localImage)
+    const inherited = { ...defaults }
+    languageAttributes(first(doc, 'html')?.attrs ?? {}, inherited)
+    body.attrs = { ...inherited, ...body.attrs }
     const parts = sections(body, item.titles)
     for (const part of parts) {
       if (!part.title) {

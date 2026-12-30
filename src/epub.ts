@@ -7,7 +7,7 @@ export interface Book {
   title: string
   author: string
   cover?: Blob
-  chapters: { title: string; path: string }[]
+  chapters: Catalog['chapters']
   /** Clone before mounting. Appending a DocumentFragment consumes it. */
   read(index: number, signal?: AbortSignal): Promise<DocumentFragment>
   /** A note may point into a later section of a shared XHTML file. */
@@ -85,9 +85,11 @@ function render(body: XmlNode, starts: Map<string, number>) {
       element = document.createElement(tag)
     }
     // Preserve inbound references even if the destination has a broken link.
-    if (!element && attrs.id) element = document.createElement('span')
+    if (!element && (attrs.id || (tag !== 'body' && (attrs.lang || attrs.dir)))) element = document.createElement('span')
     if (element) {
       if (attrs.id) element.id = 'epub-' + attrs.id
+      if (attrs.lang) element.lang = attrs.lang
+      if (attrs.dir) element.dir = attrs.dir
       parent.append(element)
     }
     const target = element ?? parent
@@ -127,6 +129,8 @@ function reader(catalog: Catalog, session: EpubSession): ImportedBook {
     const chapter = catalog.chapters[result.index]
     if (!chapter || chapter.path !== catalog.chapters[index]?.path) throw new Error('Invalid chapter destination.')
     if (result.title) chapter.title = result.title
+    chapter.lang = result.body.attrs.lang ?? 'und'
+    chapter.dir = result.body.attrs.dir ?? 'ltr'
     const content = render(result.body, starts)
     cache.delete(result.index)
     cache.set(result.index, content)

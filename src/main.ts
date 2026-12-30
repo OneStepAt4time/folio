@@ -106,6 +106,8 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   if ('highlights' in CSS) CSS.highlights.delete('found')
   stopImages?.()
   source = content
+  article.lang = section.lang ?? (id === sampleId ? 'en' : 'und')
+  article.dir = section.dir ?? 'ltr'
   article.replaceChildren(content.cloneNode(true))
   stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()
