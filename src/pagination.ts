@@ -50,6 +50,14 @@ export class Pagination {
     this.runs = runsOf(this.article)
   }
 
+  get length() {
+    return this.runs.at(-1)?.end ?? 0
+  }
+
+  offsetOf(target: Element) {
+    return this.runs.find(run => target.contains(run.node))?.start ?? this.firstOffset(this.containing(target))
+  }
+
   measure() {
     this.viewportWidth = this.viewport.clientWidth
     this.viewportHeight = this.viewport.clientHeight
@@ -119,7 +127,7 @@ export class Pagination {
   firstOffset(page: number) {
     if (page === 0) return 0
     let lo = 0
-    let hi = this.runs.at(-1)?.end ?? 0
+    let hi = this.length
     while (lo < hi) {
       const mid = (lo + hi) >>> 1
       if (this.pageAt(mid) < page) lo = mid + 1

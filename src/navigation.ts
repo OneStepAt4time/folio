@@ -7,14 +7,14 @@ function overlayOpen() {
 }
 
 /** The page buttons remain a keyboard-accessible alternative to all gestures. */
-export function initNavigation(turn: Turn, turnTo: (page: number) => void) {
+export function initNavigation(turn: Turn, turnTo: (page: number, transient?: boolean) => void) {
   const reader = el('reader')
   const viewport = el('viewport')
   const progress = el('progress', HTMLInputElement)
   const rtl = () => el('content').dir === 'rtl'
   el('prev').onclick = () => turn(-1)
   el('next').onclick = () => turn(1)
-  progress.oninput = () => turnTo(progress.valueAsNumber - Number(progress.min))
+  progress.oninput = () => turnTo(progress.valueAsNumber - Number(progress.min), true)
 
   document.onkeydown = event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey

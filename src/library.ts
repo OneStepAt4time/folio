@@ -37,7 +37,7 @@ async function loadBook(input: File | string, signal: AbortSignal) {
 }
 
 /** Only the last requested book can replace the current one. */
-export function initLibrary(sample: Book, display: (id: string, book: Book) => void) {
+export function initLibrary(sample: Book, display: (id: string, book: Book) => void, initialId?: string) {
   const file = el('file', HTMLInputElement)
   const shelf = el('shelf', HTMLDialogElement)
   const dialog = el('confirm', HTMLDialogElement)
@@ -179,6 +179,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
 
   // Showing the sample during startup must not overwrite the last successful import.
   display(sampleId, sample)
-  const last = recent()
+  const last = initialId ?? recent()
   if (last !== sampleId) open(last)
+  return open
 }
