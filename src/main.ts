@@ -11,7 +11,7 @@ import { initNavigation } from './navigation'
 import { renderBookmarks, renderContents, selectChapter, showContents } from './sidebar'
 import { Pagination, searchable } from './pagination'
 import { initSearch } from './search'
-import { readingState, remember, sampleId, type ReadingPosition } from './storage'
+import { maxMarks, persistLocation, persistMark, readingState, sampleId, validateChapter, type ReadingPosition } from './storage'
 import { el, initAppearance, initControls, initPanel, label, notify, setCover } from './ui'
 
 const reader = el('reader')
@@ -25,18 +25,14 @@ const pages = new Pagination(viewport, article)
 const sample = example()
 let book = sample
 let id = sampleId
-let state = readingState(id, book.chapters.length)
-let warned = false
+let state = readingState(id)
 let coverUrl: string | undefined
 let stopImages: (() => void) | undefined
 let navigation: AbortController | undefined
 let source: DocumentFragment | undefined
 
 function save() {
-  if (!remember(id, state) && !warned) {
-    notify('Could not save your place. Allow browser storage to keep your progress.')
-    warned = true
-  }
+  persistLocation(id, state.location)
 }
 
 function currentMark() {
@@ -56,12 +52,18 @@ function renderMarks() {
 function toggleMark(mark: ReadingPosition | undefined) {
   if (mark) state.marks = state.marks.filter(item => item !== mark)
   else {
+    if (state.marks.length >= maxMarks) {
+      notify('You have 1,000 bookmarks. Export a backup and remove a bookmark before adding another.')
+      return
+    }
     const text = source ? searchable(source) : ''
     const excerpt = text.slice(state.location.offset, state.location.offset + 80).trim()
-    state.marks.push({ ...state.location, excerpt: excerpt || 'Illustration' })
+    const added = { ...state.location, excerpt: excerpt || 'Illustration' }
+    state.marks.push(added)
+    persistMark(id, added, true)
     state.marks.sort((a, b) => a.chapter - b.chapter || a.offset - b.offset)
   }
-  save()
+  if (mark) persistMark(id, mark, false)
   bookmarkStatus()
   renderMarks()
 }
@@ -107,6 +109,9 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   if ('highlights' in CSS) CSS.highlights.delete('found')
   stopImages?.()
   source = content
+  if (offset !== 'end' && (offset || state.marks.some(mark => mark.chapter === chapter))) {
+    offset = validateChapter(id, chapter, searchable(content).length, offset)
+  }
   article.replaceChildren(content.cloneNode(true))
   stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()
@@ -170,7 +175,7 @@ function display(key: string, selected: Book) {
   coverUrl = selected.cover ? URL.createObjectURL(selected.cover) : undefined
   id = key
   book = selected
-  state = readingState(id, book.chapters.length)
+  state = readingState(id)
   article.classList.toggle('sample', id === sampleId)
   el('book-title').textContent = book.title
   el('reader-title').textContent = 'Reading ' + book.title
@@ -187,7 +192,11 @@ initAppearance(reflow)
 const resetSearch = initSearch(() => book, (chapter, offset, length) => {
   openChapter(chapter, offset, undefined, false, length)
 })
-initLibrary(sample, display)
+initLibrary(sample, display, undefined, key => {
+  if (key !== id) return
+  bookmarkStatus()
+  renderMarks()
+})
 initNavigation(turn, turnTo)
 el('index').onclick = () => showContents(true)
 el('saved').onclick = () => {
