@@ -109,6 +109,28 @@ test('excessive blank paragraphs leave the first text readable and preserve link
   await expect(page).toHaveURL(/\/0\/4$/)
 })
 
+test('many empty structural elements are pruned before indexing while text positions survive', async ({ page }) => {
+  const empty = '<section>' + '<span><em></em></span>'.repeat(901) + '</section>'
+  const body = empty + '<p><a href="#end">Next</a></p><p id="end">Full text</p>'
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(body))
+  await expect(page.getByText('Full text', { exact: true })).toBeVisible()
+  expect(await page.locator('#content span').count()).toBe(0)
+  const link = page.getByRole('link', { name: 'Next', exact: true })
+  await link.click()
+  await expect(page.getByText('Full text', { exact: true })).toBeInViewport()
+  await expect(page).toHaveURL(/\/0\/4$/)
+  await page.locator('#bookmark').click()
+  await page.reload()
+  await expect(page.getByText('Full text', { exact: true })).toBeInViewport()
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+  await page.locator('#search').click()
+  await page.locator('#query').fill('Full text')
+  await page.locator('#results button').click()
+  await expect(page.getByText('Full text', { exact: true })).toBeInViewport()
+  await expect(page).toHaveURL(/\/0\/4$/)
+})
+
 test('excessive empty markup with anchors fails safely while normal breaks and anchors survive', async ({ page }) => {
   const anchors = Array.from({ length: 2000 }, (_, i) => '<br id="line' + String(i) + '"/>')
   await page.goto('./index.html')

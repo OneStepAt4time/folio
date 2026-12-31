@@ -8,7 +8,34 @@ interface Index { parts: Part[]; length: number; anchors: Map<string, number> }
 const indexed = new WeakMap<DocumentFragment, Index>()
 const maxPartNodes = 1800
 
+// Empty formatting wrappers are common in generated XHTML. They do not add a
+// position, image or reference, so retaining thousands of them only consumes
+// the part budget and makes an otherwise readable chapter fail. Keep empty
+// nodes that can still affect layout or navigation. The importer already
+// bounds the resulting document, while ids retain the hard boundary below for
+// pathological anchor-only input.
+function pruneEmptyNodes(source: DocumentFragment) {
+  function keepEmpty(element: Element) {
+    return ['BR', 'HR', 'WBR', 'IMG'].includes(element.tagName)
+      || ['id', 'lang', 'dir', 'title'].some(name => element.hasAttribute(name))
+  }
+
+  function prune(parent: ParentNode) {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child instanceof Element) {
+        prune(child)
+        if (!child.childNodes.length && !keepEmpty(child)) child.remove()
+      } else if (child instanceof Text && !child.length) {
+        child.remove()
+      }
+    }
+  }
+
+  prune(source)
+}
+
 export async function indexChapter(source: DocumentFragment, signal?: AbortSignal) {
+  pruneEmptyNodes(source)
   const anchors = new Map<string, number>()
   const range = document.createRange()
   range.selectNodeContents(source)
