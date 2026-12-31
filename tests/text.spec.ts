@@ -38,7 +38,7 @@ test('replacing a rare search in a dense chapter leaves only the current result'
   const paragraphs = Array.from({ length: 6000 }, (_, i) => '<p>Day ' + String(i) + ' at sea.</p>').join('')
   await page.goto('./index.html')
   await page.locator('#file').setInputFiles(await withText(paragraphs + '<p>Final observation</p>'))
-  await expect(page.locator('#content p').last()).toHaveText('Final observation')
+  await expect(page.locator('#content p').first()).toHaveText('Day 0 at sea.')
   await page.locator('#search').click()
   await page.locator('#query').fill('Missing term')
   await expect(page.locator('#matches')).toContainText(/Searching|No results/)

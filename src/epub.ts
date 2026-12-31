@@ -1,3 +1,4 @@
+import { indexChapter } from './chapter-view'
 import { EpubSession } from './epub-session'
 import type { XmlNode } from './epub-archive'
 import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES } from './epub-limits'
@@ -180,6 +181,7 @@ async function render(body: NodeHeader, starts: Map<string, number>, notes: Set<
     if (target && child.children.length) stack.push({ target, children: child.children, next: 0 })
   }
   signal?.throwIfAborted()
+  if (!note) await indexChapter(content, signal)
   return content
 }
 
