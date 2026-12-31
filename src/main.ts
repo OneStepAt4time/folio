@@ -82,6 +82,12 @@ function toggleMark(mark: ReadingPosition | undefined) {
   renderMarks()
 }
 
+// Replacing an unchanged text node can interrupt an assistive technology's
+// queued page announcement, especially for the region's accessible name.
+function setCounter(element: HTMLElement, value: string) {
+  if (element.textContent !== value) element.textContent = value
+}
+
 function updatePage() {
   const chapter = state.location.chapter
   prev.disabled = chapter === 0 && !part.index && pages.page === 0
@@ -97,15 +103,15 @@ function updatePage() {
   const ratio = pages.count === 1 ? 1 : pages.page / (pages.count - 1)
   progress.style.setProperty('--progress', `${ratio * 100}%`)
   const suffix = part.count > 1 ? ` · Part ${part.index + 1}/${part.count}` : ''
-  el('chapter-count').textContent = `Chapter ${chapter + 1} of ${book.chapters.length}` + suffix
+  setCounter(el('chapter-count'), `Chapter ${chapter + 1} of ${book.chapters.length}` + suffix)
   // Weight chapters equally to keep unopened chapters out of memory.
   const fraction = last && pages.page === pages.count - 1 ? 1 : state.location.offset / Math.max(1, part.length ?? pages.length)
   const total = (chapter + Math.min(1, fraction)) / book.chapters.length
-  el('book-progress').textContent = `${Math.floor(total * 100)}% of book`
+  setCounter(el('book-progress'), `${Math.floor(total * 100)}% of book`)
   const position = pages.continuous ? `${Math.round(ratio * 100)}% of ${unit}` : `Page ${pages.page + 1} of ${pages.count}`
   const counter = el('page-count')
   counter.ariaLive = pages.continuous ? 'off' : 'polite'
-  if (counter.textContent !== position) counter.textContent = position
+  setCounter(counter, position)
   progress.setAttribute('aria-valuetext', position)
   bookmarkStatus()
 }

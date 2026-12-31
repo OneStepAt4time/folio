@@ -92,3 +92,13 @@ test('external scrolling and find-like jumps reconcile the visible page, slider 
   await page.reload()
   await expect(page.getByRole('article').getByRole('heading').first()).toBeInViewport()
 })
+
+test('a page turn updates the live counter without replacing the same chapter label', async ({ page }) => {
+  await page.goto('./index.html')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  const original = await page.locator('#chapter-count').evaluateHandle(element => element.firstChild)
+  await page.locator('#next').press('Enter')
+  await expect(page.locator('#page-count')).toHaveText(/Page 2 of/)
+  expect(await original.evaluate(node => node?.isConnected)).toBe(true)
+})
