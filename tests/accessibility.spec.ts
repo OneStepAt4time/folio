@@ -51,6 +51,18 @@ test('in visual pagination, focusing a link on another page reveals it and annou
   await expect(page.getByRole('slider')).toHaveValue('1')
 })
 
+test('the chapter is a named keyboard stop for paging after skipping to the book', async ({ page }) => {
+  await page.goto('./index.html')
+  await page.getByRole('link', { name: 'Skip to the book' }).press('Enter')
+  await expect(page.getByRole('main')).toBeFocused()
+  await page.keyboard.press('Tab')
+  const chapter = page.getByRole('region', { name: 'Chapter 1 of 37' })
+  await expect(chapter).toBeFocused()
+  await page.keyboard.press('PageDown')
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  await expect(chapter).toBeFocused()
+})
+
 test('external scrolling and find-like jumps reconcile the visible page, slider and saved place', async ({ page }) => {
   await page.goto('./index.html')
   await page.evaluate(() => document.fonts.ready)
