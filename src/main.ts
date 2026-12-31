@@ -1,22 +1,29 @@
 import './style.css'
 import './panels.css'
+import { chapterLength, chapterView } from './chapter-view'
 import { initAbout } from './about'
 import type { Book } from './epub'
+import { initReferences } from './epub-references'
 import { SessionError } from './epub-session'
 import { example } from './example'
+import { followHistory, readingLink, recordPosition } from './history'
 import sampleCover from './cover.webp'
 import { watchImages } from './images'
 import { initLibrary } from './library'
 import { initNavigation } from './navigation'
-import { renderBookmarks, renderContents, selectChapter, showContents } from './sidebar'
-import { Pagination, searchable } from './pagination'
+import { initTabs, renderBookmarks, renderContents, selectChapter } from './sidebar'
+import { Pagination, textLength } from './pagination'
+import { bookmarkExcerpt } from './text-index'
 import { initSearch } from './search'
 import { maxMarks, persistLocation, persistMark, readingState, sampleId, validateChapter, type ReadingPosition } from './storage'
-import { el, initAppearance, initControls, initPanel, label, notify, setCover } from './ui'
+import { el, initAppearance, initControls, initPanel, notify, setCover } from './ui'
 
 const reader = el('reader')
 const viewport = el('viewport')
 const article = el('content')
+const bookWarnings = document.createElement('div')
+bookWarnings.setAttribute('role', 'status')
+el('author').after(bookWarnings)
 const drawer = el('drawer', HTMLDialogElement)
 const prev = el('prev', HTMLButtonElement)
 const next = el('next', HTMLButtonElement)
@@ -30,19 +37,26 @@ let coverUrl: string | undefined
 let stopImages: (() => void) | undefined
 let navigation: AbortController | undefined
 let source: DocumentFragment | undefined
+let part: { start: number; index: number; count: number; length?: number | undefined } = { start: 0, index: 0, count: 1 }
+
+function lengthOf(content: DocumentFragment) {
+  return chapterLength(content) ?? textLength(content)
+}
+// A reload resumes the library, including repairs or changes from another tab.
+// Pasting a link into a new tab carries a fragment but no history state.
+let requested = history.state === location.hash ? undefined : readingLink()
 
 function save() {
   persistLocation(id, state.location)
 }
 
 function currentMark() {
-  return state.marks.find(mark => mark.chapter === state.location.chapter && pages.pageAt(mark.offset) === pages.page)
+  return state.marks.find(mark => mark.chapter === state.location.chapter && mark.offset === state.location.offset)
 }
 
 function bookmarkStatus() {
   const saved = Boolean(currentMark())
   el('bookmark').ariaPressed = String(saved)
-  label(el('bookmark'), saved ? 'Remove bookmark' : 'Add bookmark')
 }
 
 function renderMarks() {
@@ -56,8 +70,7 @@ function toggleMark(mark: ReadingPosition | undefined) {
       notify('You have 1,000 bookmarks. Export a backup and remove a bookmark before adding another.')
       return
     }
-    const text = source ? searchable(source) : ''
-    const excerpt = text.slice(state.location.offset, state.location.offset + 80).trim()
+    const excerpt = source ? bookmarkExcerpt(source, state.location.offset) : ''
     const added = { ...state.location, excerpt: excerpt || 'Illustration' }
     state.marks.push(added)
     persistMark(id, added, true)
@@ -70,16 +83,28 @@ function toggleMark(mark: ReadingPosition | undefined) {
 
 function updatePage() {
   const chapter = state.location.chapter
-  prev.disabled = chapter === 0 && pages.page === 0
-  next.disabled = chapter === book.chapters.length - 1 && pages.page === pages.count - 1
-  progress.max = String(pages.count)
-  progress.value = String(pages.page + 1)
+  prev.disabled = chapter === 0 && !part.index && pages.page === 0
+  const last = part.index === part.count - 1
+  next.disabled = chapter === book.chapters.length - 1 && last && pages.page === pages.count - 1
+  const min = pages.continuous ? 0 : 1
+  progress.min = String(min)
+  progress.max = String(pages.count - 1 + min)
+  progress.value = String(pages.page + min)
+  const unit = part.count > 1 ? 'part' : 'chapter'
+  progress.ariaLabel = (pages.continuous ? 'Position in ' : 'Page in ') + unit
   progress.disabled = pages.count === 1
   const ratio = pages.count === 1 ? 1 : pages.page / (pages.count - 1)
   progress.style.setProperty('--progress', `${ratio * 100}%`)
-  el('chapter-count').textContent = `Chapter ${chapter + 1} of ${book.chapters.length}`
-  const position = `Page ${pages.page + 1} of ${pages.count}`
-  el('page-count').textContent = position
+  const suffix = part.count > 1 ? ` · Part ${part.index + 1}/${part.count}` : ''
+  el('chapter-count').textContent = `Chapter ${chapter + 1} of ${book.chapters.length}` + suffix
+  // Weight chapters equally to keep unopened chapters out of memory.
+  const fraction = last && pages.page === pages.count - 1 ? 1 : state.location.offset / Math.max(1, part.length ?? pages.length)
+  const total = (chapter + Math.min(1, fraction)) / book.chapters.length
+  el('book-progress').textContent = `${Math.floor(total * 100)}% of book`
+  const position = pages.continuous ? `${Math.round(ratio * 100)}% of ${unit}` : `Page ${pages.page + 1} of ${pages.count}`
+  const counter = el('page-count')
+  counter.ariaLive = pages.continuous ? 'off' : 'polite'
+  if (counter.textContent !== position) counter.textContent = position
   progress.setAttribute('aria-valuetext', position)
   bookmarkStatus()
 }
@@ -87,22 +112,23 @@ function updatePage() {
 function reflow() {
   if (!viewport.clientHeight || !viewport.clientWidth) return
   pages.measure()
-  pages.show(pages.pageAt(state.location.offset))
+  pages.show(pages.pageAt(state.location.offset - part.start))
   updatePage()
 }
 
-function turnTo(page: number) {
+function turnTo(page: number, transient = false) {
   if ('highlights' in CSS) CSS.highlights.delete('found')
   pages.show(page)
-  state.location.offset = pages.firstOffset(pages.page)
+  state.location.offset = part.start + pages.firstOffset(pages.page)
   updatePage()
   save()
+  recordPosition(id, state.location, transient ? 'scroll' : 'push')
 }
 
 /** Commit a fully loaded chapter in one step. A failed or outdated read
  * leaves the existing text, images, progress and keyboard focus untouched. */
 function mount(chapter: number, content: DocumentFragment, offset: number | 'end', restore: boolean,
-  fragment?: string, highlight?: number) {
+  fragment?: string, highlight?: number, partIndex?: number) {
   const section = book.chapters[chapter]
   if (!section) return
   drawer.close()
@@ -110,31 +136,36 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   stopImages?.()
   source = content
   if (offset !== 'end' && (offset || state.marks.some(mark => mark.chapter === chapter))) {
-    offset = validateChapter(id, chapter, searchable(content).length, offset)
+    offset = validateChapter(id, chapter, lengthOf(content), offset)
   }
-  article.replaceChildren(content.cloneNode(true))
+  article.lang = section.lang ?? (id === sampleId ? 'en' : 'und')
+  article.dir = section.dir ?? 'ltr'
+  bookWarnings.textContent = book.warnings?.join(' ') ?? ''
+  const view = chapterView(content, offset, fragment, partIndex)
+  part = view
+  article.replaceChildren(view.content)
   stopImages = book.image ? watchImages(book, viewport, reflow) : undefined
   pages.index()
   pages.measure()
   const anchor = fragment ? document.getElementById(fragment) : null
-  state.location = { chapter, offset: offset === 'end' ? 0 : offset }
-  if (anchor) turnTo(pages.containing(anchor))
-  else if (offset === 'end') turnTo(pages.count - 1)
-  else {
-    pages.show(pages.pageAt(offset))
-    updatePage()
-    if (!restore) save()
-    if (highlight && 'highlights' in CSS) {
-      const match = pages.range(offset, highlight)
-      if (match) CSS.highlights.set('found', new Highlight(match))
-    }
+  const start = anchor ? pages.offsetOf(anchor)
+    : offset === 'end' ? pages.firstOffset(pages.count - 1) : Math.max(0, offset - part.start)
+  state.location = { chapter, offset: start + part.start }
+  pages.show(offset === 'end' ? pages.count - 1 : pages.pageAt(start))
+  updatePage()
+  if (!restore) save()
+  if (!restore || !requested) recordPosition(id, state.location, restore ? 'replace' : 'push')
+  if (highlight && 'highlights' in CSS) {
+    const match = pages.range(start, highlight)
+    if (match) CSS.highlights.set('found', new Highlight(match))
   }
-  selectChapter(chapter, section.title)
+  selectChapter(chapter)
   document.title = `${section.title} · ${book.title} — Folio`
   if (!restore) reader.focus({ preventScroll: true })
 }
 
-function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: string, restore = false, highlight?: number) {
+function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: string, restore = false, highlight?: number,
+  linked = false) {
   if (!book.chapters[chapter]) return
   navigation?.abort()
   navigation = new AbortController()
@@ -145,6 +176,11 @@ function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: str
     : book.read(chapter, signal).then(content => ({ index: chapter, content }))
   loading.then(({ index, content }) => {
     if (signal.aborted) return
+    if (linked && typeof offset === 'number' && offset > lengthOf(content)) {
+      notify('This link points past the chapter. Choose a passage from Contents.')
+      openChapter(state.location.chapter, state.location.offset, undefined, true)
+      return
+    }
     mount(index, content, offset, restore, fragment, highlight)
   }).catch((error: unknown) => {
     if (signal.aborted) return
@@ -160,9 +196,14 @@ function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: str
 }
 
 function turn(step: -1 | 1) {
-  const target = pages.page + step
-  if (target >= 0 && target < pages.count) turnTo(target)
-  else openChapter(state.location.chapter + step, step > 0 ? 0 : 'end')
+  const distance = pages.continuous ? Math.max(1, Math.floor(viewport.clientHeight * 0.9)) : 1
+  const target = Math.min(pages.count - 1, Math.max(0, pages.page + step * distance))
+  if (target !== pages.page) turnTo(target)
+  else if (source && part.index + step >= 0 && part.index + step < part.count) {
+    navigation?.abort()
+    reader.removeAttribute('aria-busy')
+    mount(state.location.chapter, source, step > 0 ? 0 : 'end', false, undefined, undefined, part.index + step)
+  } else openChapter(state.location.chapter + step, step > 0 ? 0 : 'end')
 }
 
 function display(key: string, selected: Book) {
@@ -183,6 +224,15 @@ function display(key: string, selected: Book) {
   setCover(el('cover'), id === sampleId ? sampleCover : coverUrl)
   el('query', HTMLInputElement).value = ''
   renderContents(book, openChapter)
+  if (requested?.id === id) {
+    const target = requested
+    requested = undefined
+    if (book.chapters[target.chapter]) {
+      openChapter(target.chapter, target.offset, undefined, false, undefined, true)
+      return
+    }
+    notify('This link points to a missing chapter. Choose a chapter from Contents.')
+  }
   openChapter(state.location.chapter, state.location.offset, undefined, true)
 }
 
@@ -192,17 +242,27 @@ initAppearance(reflow)
 const resetSearch = initSearch(() => book, (chapter, offset, length) => {
   openChapter(chapter, offset, undefined, false, length)
 })
-initLibrary(sample, display, undefined, key => {
+const openBook = initLibrary(sample, display, requested?.id, key => {
   if (key !== id) return
   bookmarkStatus()
   renderMarks()
 })
-initNavigation(turn, turnTo)
-el('index').onclick = () => showContents(true)
-el('saved').onclick = () => {
-  showContents(false)
-  renderMarks()
+initReferences(article, () => book, (chapter, fragment) => openChapter(chapter, 0, fragment))
+followHistory(link => {
+  if (link.id !== id) {
+    requested = link
+    openBook(link.id)
+  } else if (book.chapters[link.chapter]) {
+    requested = undefined
+    openChapter(link.chapter, link.offset, undefined, false, undefined, true)
+  }
+})
+el('skip').onclick = event => {
+  event.preventDefault()
+  reader.focus({ preventScroll: true })
 }
+initNavigation(turn, turnTo)
+initTabs(renderMarks)
 el('bookmark').onclick = () => toggleMark(currentMark())
 article.onclick = event => {
   const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[data-chapter]')
@@ -212,7 +272,15 @@ article.onclick = event => {
   }
 }
 article.addEventListener('focusin', event => {
-  if (event.target instanceof HTMLAnchorElement) turnTo(pages.containing(event.target))
+  if (event.target instanceof HTMLAnchorElement || event.target instanceof HTMLButtonElement) {
+    if (pages.continuous) event.target.scrollIntoView({ block: 'nearest' })
+    else turnTo(pages.containing(event.target))
+  }
+})
+
+viewport.addEventListener('scroll', () => {
+  const page = pages.externalPosition()
+  if (page !== undefined) turnTo(page, true)
 })
 
 new ResizeObserver(reflow).observe(viewport)

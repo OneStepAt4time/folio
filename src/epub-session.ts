@@ -18,7 +18,7 @@ async function sendRange(port: MessagePort, file: File | undefined, request: unk
   }
 }
 
-type Request = File | { chapter: number; fragment?: string } | { image: string }
+type Request = File | { chapter: number; fragment?: string } | { image: string } | { note: string }
 
 /** A terminated session requires a fresh worker, even for a valid chapter. */
 export class SessionError extends Error {}
@@ -34,6 +34,7 @@ export class EpubSession {
   private stop: ((error: Error) => void) | undefined
   private closed = false
   private file: File | undefined
+  private nextId = 0
 
   close = () => {
     this.closed = true
@@ -58,6 +59,7 @@ export class EpubSession {
   private async exchange(input: Request) {
     const worker = this.worker
     if (input instanceof File) this.file = input
+    const id = this.nextId++
     const timeout = window.setTimeout(() => {
       this.stop?.(new SessionError('Reading took too long. Reopen the book and try another chapter.'))
       this.close()
@@ -74,11 +76,13 @@ export class EpubSession {
             void sendRange(ports[0], this.file, data)
             return
           }
-          if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') {
+          if (!data || typeof data !== 'object' || !('id' in data) || data.id !== id) return
+          if ('error' in data && typeof data.error === 'string') {
             reject(new Error(data.error))
-          } else resolve(data)
+          } else if ('result' in data) resolve(data.result)
+          else reject(new SessionError('Invalid reply from the EPUB reader.'))
         }
-        worker.postMessage(input)
+        worker.postMessage(input instanceof File ? input : { ...input, id })
       })
     } finally {
       clearTimeout(timeout)

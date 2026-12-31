@@ -19,7 +19,7 @@ for (const version of [2, 3] as const) {
 
     await expect(page.getByRole('heading', { name: 'Wind & Sea' })).toBeVisible()
     await expect(page.getByText('Léna Reed')).toBeVisible()
-    await expect(page.getByRole('navigation').getByRole('button')).toHaveText([/Setting Sail/, /Landfall/])
+    await expect(page.getByRole('tabpanel', { name: 'Contents' }).getByRole('button')).toHaveText([/Setting Sail/, /Landfall/])
     await expect(page.getByText(openingLine)).toBeInViewport()
   })
 }

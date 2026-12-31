@@ -1,0 +1,138 @@
+import { Buffer } from 'node:buffer'
+import { expect, test } from '@playwright/test'
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
+import { makeEpub } from './fixtures'
+
+async function illustrated(body: string) {
+  const { name, mimeType, buffer } = await makeEpub(3)
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false })
+  const chapter = 'Book/Text/a.xhtml'
+  await zip.appendZip(new Uint8ArrayReader(buffer), { filter: e => e.filename !== chapter })
+  await zip.add(chapter, new TextReader('<html><body>' + body + '</body></html>'), { level: 0 })
+  return { name, mimeType, buffer: Buffer.from(await zip.close()) }
+}
+
+test('illustrations visible together have a bound on live URLs', async ({ page }) => {
+  const icons = Array.from({ length: 60 }, (_, i) =>
+    '<img src="../Images/map.png" alt="Symbol ' + String(i) + '"/>')
+  await page.goto('./index.html')
+  // Put many small illustrations on one page, independent of placeholder sizing.
+  await page.addStyleTag({ content: '#content img[data-image] { display:inline; width:12px; height:12px }' })
+  await page.locator('#file').setInputFiles(await illustrated(icons.join('') + '<p>Illustration key</p>'))
+  await expect(page.getByText('Illustration key')).toBeInViewport()
+  await expect(page.getByRole('img', { name: 'Symbol 0', exact: true })).toHaveJSProperty('naturalWidth', 1)
+  await expect(page.locator('#content img[src]')).toHaveCount(16)
+  await expect(page.getByText('Illustration key')).toBeInViewport()
+  await page.locator('#next').click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  await expect(page.locator('#content img[src]')).toHaveCount(0)
+})
+
+test('a dense chapter yields while its detached DOM is being built', async ({ page }) => {
+  await page.goto('./index.html')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.evaluate(() => {
+    let count = 0
+    const original = document.createElement.bind(document)
+    document.createElement = function (tag: string, options?: ElementCreationOptions) {
+      if (tag === 'p' && ++count === 500) {
+        setTimeout(() => { document.body.dataset.firstYield = String(count) }, 0)
+      }
+      return original(tag, options)
+    }
+  })
+  const text = '<p>Record</p>'.repeat(12000) + '<p>Last record</p>'
+  await page.locator('#file').setInputFiles(await illustrated(text))
+  await expect(page.locator('#content p').first()).toHaveText('Record', { timeout: 15_000 })
+  await expect(page.locator('#chapter-count')).toContainText('Part 1/')
+  await page.locator('#search').click()
+  await page.locator('#query').fill('Last record')
+  await page.locator('#results button').click()
+  await expect(page.locator('#content p').last()).toHaveText('Last record')
+  await expect(page.getByText('Last record', { exact: true })).toBeInViewport()
+  await expect(page.locator('body')).toHaveAttribute('data-first-yield', /\d+/)
+  expect(Number(await page.locator('body').getAttribute('data-first-yield'))).toBeLessThan(12_000)
+})
+
+test('a long contents list can be paged without rendering thousands of buttons', async ({ page }) => {
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false })
+  const mimeType = 'application/epub+zip'
+  const add = (name: string, value: string) => zip.add(name, new TextReader(value), { level: 0 })
+  await add('mimetype', mimeType)
+  await add('META-INF/container.xml', '<container><rootfiles><rootfile full-path="main.opf"/></rootfiles></container>')
+  const ids = Array.from({ length: 270 }, (_, i) => 'ch' + String(i + 1))
+  const items = ids.map(id => '<item id="' + id + '" href="' + id + '.xhtml" media-type="application/xhtml+xml"/>')
+  const spine = ids.map(id => '<itemref idref="' + id + '"/>')
+  await add('main.opf', '<package><metadata/><manifest>' + items.join('') + '</manifest><spine>' + spine.join('') + '</spine></package>')
+  for (const id of ids) await add(id + '.xhtml', '<html><body><p>Text of ' + id + '</p></body></html>')
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles({ name: 'long.epub', mimeType, buffer: Buffer.from(await zip.close()) })
+  await expect(page.getByText('Text of ch1', { exact: true })).toBeVisible()
+  expect(await page.locator('#chapters button').count()).toBeLessThan(140)
+  await page.getByRole('button', { name: 'Next chapters' }).click()
+  await page.getByRole('button', { name: /Chapter 130$/ }).click()
+  await expect(page.getByText('Text of ch130')).toBeInViewport()
+  await page.getByRole('button', { name: 'Previous chapters' }).click()
+  await page.locator('#chapters button').first().click()
+  await expect(page.getByText('Text of ch1', { exact: true })).toBeInViewport()
+})
+
+test('near-limit nested chapters only lay out the part in view, preserving full chapter coordinates', async ({ page }) => {
+  const part = '<p>Text</p>'.repeat(48000)
+  const source = '<section lang="fr"><p><a href="#end">Go to the last record</a></p>' +
+    part + '<p id="end">End of the log</p></section>'
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(source))
+  await expect(page.getByRole('link', { name: 'Go to the last record' })).toBeVisible({ timeout: 25_000 })
+  expect(await page.locator('#content p').count()).toBeLessThan(1100)
+  await page.getByRole('link', { name: 'Go to the last record' }).click()
+  await expect(page.getByText('End of the log')).toBeInViewport()
+  await expect(page.locator('#content section')).toHaveAttribute('lang', 'fr')
+  await expect(page).toHaveURL(/\/0\/192021$/)
+  await page.locator('#bookmark').click()
+  await page.reload()
+  await expect(page.getByText('End of the log')).toBeInViewport({ timeout: 15_000 })
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('an import can be cancelled during chapter construction before replacing the current book', async ({ page }) => {
+  await page.goto('./index.html')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.evaluate(() => {
+    let count = 0
+    const original = document.createElement.bind(document)
+    document.createElement = function (tag: string, options?: ElementCreationOptions) {
+      if (tag === 'p' && ++count === 500) setTimeout(() => {
+        document.querySelector<HTMLButtonElement>('#cancel-import')?.click()
+        document.body.dataset.cancelledAt = String(count)
+      }, 0)
+      return original(tag, options)
+    }
+  })
+  await page.locator('#file').setInputFiles(await illustrated('<p>Delayed import</p>'.repeat(12000)))
+  await expect(page.locator('body')).toHaveAttribute('data-cancelled-at', /\d+/)
+  await expect(page.locator('#import')).toBeHidden()
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+  await expect(page.getByText('The ship left Québec at dawn.')).toBeInViewport()
+})
+
+test('next and previous cross part boundaries without skipping or duplicating text', async ({ page }) => {
+  const body = Array.from({ length: 1400 }, (_, i) => '<p>Line ' + String(i) + '</p>').join('')
+  await page.setViewportSize({ width: 320, height: 360 })
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(body))
+  await expect(page.locator('#chapter-count')).toContainText('Part 1/')
+  const last = await page.locator('#content p').last().textContent()
+  const n = Number(last?.split(' ')[1])
+  await page.locator('#reader').focus()
+  await page.keyboard.press('End')
+  await expect(page.locator('#content p').last()).toBeInViewport()
+  await page.keyboard.press('PageDown')
+  await expect(page.locator('#chapter-count')).toContainText('Part 2/')
+  await expect(page.locator('#content p').first()).toHaveText('Line ' + String(n + 1))
+  await page.keyboard.press('PageUp')
+  await expect(page.locator('#chapter-count')).toContainText('Part 1/')
+  await expect(page.locator('#content p').last()).toBeInViewport()
+  await expect(page.locator('#content p').last()).toHaveText('Line ' + String(n))
+})
