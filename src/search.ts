@@ -1,5 +1,5 @@
 import { el, textElement } from './ui'
-import { searchable } from './pagination'
+import { searchIndex } from './text-index'
 import type { Book } from './epub'
 
 const resultLimit = 100
@@ -52,7 +52,7 @@ export function initSearch(current: () => Book, go: (chapter: number, offset: nu
   }
 
   async function search(book: Book, term: string, signal: AbortSignal) {
-    const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+    const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/gu, '\\s+'), 'giu')
     let skipped = 0
     let lastYield = performance.now()
     let lastUpdate = lastYield
@@ -76,11 +76,14 @@ export function initSearch(current: () => Book, go: (chapter: number, offset: nu
         continue
       }
       if (signal.aborted) return
-      const text = searchable(source)
+      const mapped = await searchIndex(source, signal)
+      signal.throwIfAborted()
+      const { text } = mapped
       for (const match of text.matchAll(pattern)) {
         const button = document.createElement('button')
         button.append(textElement('strong', chapter.title), excerpt(text, match.index, match[0]))
-        button.onclick = select(index, match.index, match[0].length)
+        const offset = mapped.toOffset(match.index)
+        button.onclick = select(index, offset, mapped.toOffset(match.index + match[0].length) - offset)
         results.append(button)
         if (results.childElementCount === resultLimit) break
       }

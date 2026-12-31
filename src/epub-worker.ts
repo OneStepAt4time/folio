@@ -405,18 +405,20 @@ async function picture(archive: Archive, path: string, mime: string, maxSide: nu
   const source = vector ? await rasterize(vector, maxSide) : await archive.image(path, mime)
   if (!source) return null
   const { blob, width, height } = source
-  const scale = maxSide / Math.max(width, height)
-  if (scale >= 1 || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return blob
+  const scale = Math.min(1, maxSide / Math.max(width, height))
+  const original = source.freeze ? null : { blob, pixels: width * height }
+  if ((scale === 1 && !source.freeze) || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return original
 
   const w = Math.max(1, Math.round(width * scale))
   const h = Math.max(1, Math.round(height * scale))
   const canvas = new OffscreenCanvas(w, h)
   const context = canvas.getContext('2d')
-  if (!context) return blob
+  if (!context) return original
   const bitmap = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h })
   try {
     context.drawImage(bitmap, 0, 0, w, h)
-    return await canvas.convertToBlob({ type: 'image/webp', quality: 0.88 })
+    const resized = await canvas.convertToBlob({ type: 'image/webp', quality: 0.88 })
+    return { blob: resized, pixels: w * h }
   } finally {
     bitmap.close()
   }
@@ -581,7 +583,7 @@ async function publication(archive: Archive) {
     const thumbnail = await picture(archive, coverPath, coverMime, 320).catch(() => null)
     if (!thumbnail) catalog.warnings.push('The cover is unavailable.')
     else {
-      catalog.cover = thumbnail
+      catalog.cover = thumbnail.blob
       // Keep reading positions compatible with editions that use the first
       // spine document solely to display their catalog cover.
       if (openingIsCover && sources.length > 1) {

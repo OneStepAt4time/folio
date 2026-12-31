@@ -11,7 +11,8 @@ import { watchImages } from './images'
 import { initLibrary } from './library'
 import { initNavigation } from './navigation'
 import { initTabs, renderBookmarks, renderContents, selectChapter } from './sidebar'
-import { Pagination, searchable } from './pagination'
+import { Pagination, textLength } from './pagination'
+import { bookmarkExcerpt } from './text-index'
 import { initSearch } from './search'
 import { maxMarks, persistLocation, persistMark, readingState, sampleId, validateChapter, type ReadingPosition } from './storage'
 import { el, initAppearance, initControls, initPanel, notify, setCover } from './ui'
@@ -63,8 +64,7 @@ function toggleMark(mark: ReadingPosition | undefined) {
       notify('You have 1,000 bookmarks. Export a backup and remove a bookmark before adding another.')
       return
     }
-    const text = source ? searchable(source) : ''
-    const excerpt = text.slice(state.location.offset, state.location.offset + 80).trim()
+    const excerpt = source ? bookmarkExcerpt(source, state.location.offset) : ''
     const added = { ...state.location, excerpt: excerpt || 'Illustration' }
     state.marks.push(added)
     persistMark(id, added, true)
@@ -127,7 +127,7 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   stopImages?.()
   source = content
   if (offset !== 'end' && (offset || state.marks.some(mark => mark.chapter === chapter))) {
-    offset = validateChapter(id, chapter, searchable(content).length, offset)
+    offset = validateChapter(id, chapter, textLength(content), offset)
   }
   article.lang = section.lang ?? (id === sampleId ? 'en' : 'und')
   article.dir = section.dir ?? 'ltr'
@@ -147,7 +147,7 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
     const match = pages.range(start, highlight)
     if (match) CSS.highlights.set('found', new Highlight(match))
   }
-  selectChapter(chapter, section.title)
+  selectChapter(chapter)
   document.title = `${section.title} · ${book.title} — Folio`
   if (!restore) reader.focus({ preventScroll: true })
 }
@@ -164,7 +164,7 @@ function openChapter(chapter: number, offset: number | 'end' = 0, fragment?: str
     : book.read(chapter, signal).then(content => ({ index: chapter, content }))
   loading.then(({ index, content }) => {
     if (signal.aborted) return
-    if (linked && typeof offset === 'number' && offset > searchable(content).length) {
+    if (linked && typeof offset === 'number' && offset > textLength(content)) {
       notify('This link points past the chapter. Choose a passage from Contents.')
       openChapter(state.location.chapter, state.location.offset, undefined, true)
       return
