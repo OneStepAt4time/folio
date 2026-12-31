@@ -263,3 +263,24 @@ test('reload behind a busy database preserves an in-flight turn and a queued boo
   await expect(page.locator('#progress')).toHaveValue('2')
   await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
 })
+test('an acknowledged journal entry cannot undo a later removal from another tab', async ({ page, context }) => {
+  await open(page)
+  const journal = await page.evaluate(() => {
+    document.getElementById('bookmark')?.click()
+    return sessionStorage.getItem('folio.v2.pending.verne-en-towle')
+  })
+  expect(journal).toBeTruthy()
+  const other = await context.newPage()
+  await open(other)
+  await expect(other.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+  await other.locator('#bookmark').click()
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'false')
+  // Simulate unloading between durable commit and the acknowledgement callback.
+  await page.evaluate(value => {
+    if (value) sessionStorage.setItem('folio.v2.pending.verne-en-towle', value)
+  }, journal)
+  await page.reload()
+  await expect(page.locator('#content')).not.toBeEmpty()
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'false')
+  expect(await page.evaluate(() => sessionStorage.getItem('folio.v2.pending.verne-en-towle'))).toBeNull()
+})
