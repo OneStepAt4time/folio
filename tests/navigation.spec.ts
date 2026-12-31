@@ -5,6 +5,7 @@ test.use({ hasTouch: true })
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
 })
 
@@ -98,6 +99,20 @@ test('wheel bursts turn once over text, never from controls, zoom or selected te
 test('one wheel page unit advances a page', async ({ page }) => {
   await page.getByRole('article').dispatchEvent('wheel', { deltaMode: 2, deltaY: 1 })
   await expect(page.getByRole('slider')).toHaveValue('2')
+})
+
+test('horizontal wheel turns do not also scroll natively or block zoom and continuous reading', async ({ page }) => {
+  const allowsPan = (ctrlKey = false) => page.getByRole('article').evaluate((node, zoom) => {
+    const wheel = new WheelEvent('wheel', { deltaX: 800, bubbles: true, cancelable: true, ctrlKey: zoom })
+    return node.dispatchEvent(wheel)
+  }, ctrlKey)
+  expect(await allowsPan()).toBe(false)
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  expect(await allowsPan(true)).toBe(true)
+  await page.getByRole('button', { name: /Reading settings/ }).click()
+  await page.getByRole('combobox', { name: 'Reading mode' }).selectOption({ label: 'Continuous' })
+  await page.keyboard.press('Escape')
+  expect(await allowsPan()).toBe(true)
 })
 
 test('a cancelled swipe or pinch clears touch state before the next gesture', async ({ page }) => {

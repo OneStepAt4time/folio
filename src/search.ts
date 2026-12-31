@@ -1,3 +1,5 @@
+import { findPassages } from './find-passages'
+import SearchWorker from './search-worker?worker&inline'
 import { el, textElement } from './ui'
 import { searchIndex } from './text-index'
 import type { Book } from './epub'
@@ -14,8 +16,9 @@ function summary(count: number, skipped: number, total: number) {
   return found
 }
 
-function excerpt(text: string, start: number, match: string) {
-  const end = start + match.length
+function excerpt(text: string, start: number, length: number) {
+  const end = start + length
+  const match = text.slice(start, Math.min(end, start + 256)) + (length > 256 ? '…' : '')
   const snippet = document.createElement('span')
   snippet.append(
     (start > 36 ? '…' : '') + text.slice(Math.max(0, start - 36), start),
@@ -23,6 +26,31 @@ function excerpt(text: string, start: number, match: string) {
     text.slice(end, end + 52) + (text.length > end + 52 ? '…' : ''),
   )
   return snippet
+}
+
+/** Large single-node chapters have no traversal yield points. Run their
+ * literal match off-thread so closing the dialog can stop it immediately. */
+async function scan(text: string, term: string, limit: number, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (text.length <= 64 * 1024) return findPassages(text, term, limit)
+  const worker = new SearchWorker()
+  type Hits = ReturnType<typeof findPassages>
+  let timeout: number | undefined
+  let stop: (() => void) | undefined
+  try {
+    return await new Promise<Hits>((resolve, reject) => {
+      stop = () => reject(new Error('Search interrupted.'))
+      timeout = window.setTimeout(stop, 30_000)
+      signal.addEventListener('abort', stop, { once: true })
+      worker.onerror = worker.onmessageerror = stop
+      worker.onmessage = ({ data }: MessageEvent<Hits>) => resolve(data)
+      worker.postMessage({ text, term, limit })
+    })
+  } finally {
+    clearTimeout(timeout)
+    if (stop) signal.removeEventListener('abort', stop)
+    worker.terminate()
+  }
 }
 
 /** Search in reading order. Each chapter can be discarded after its matches are rendered. */
@@ -52,7 +80,6 @@ export function initSearch(current: () => Book, go: (chapter: number, offset: nu
   }
 
   async function search(book: Book, term: string, signal: AbortSignal) {
-    const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/gu, '\\s+'), 'giu')
     let skipped = 0
     let lastYield = performance.now()
     let lastUpdate = lastYield
@@ -79,11 +106,13 @@ export function initSearch(current: () => Book, go: (chapter: number, offset: nu
       const mapped = await searchIndex(source, signal)
       signal.throwIfAborted()
       const { text } = mapped
-      for (const match of text.matchAll(pattern)) {
+      const hits = await scan(text, term, resultLimit - results.childElementCount, signal)
+      signal.throwIfAborted()
+      for (const match of hits) {
         const button = document.createElement('button')
-        button.append(textElement('strong', chapter.title), excerpt(text, match.index, match[0]))
+        button.append(textElement('strong', chapter.title), excerpt(text, match.index, match.length))
         const offset = mapped.toOffset(match.index)
-        button.onclick = select(index, offset, mapped.toOffset(match.index + match[0].length) - offset)
+        button.onclick = select(index, offset, mapped.toOffset(match.index + match.length) - offset)
         results.append(button)
         if (results.childElementCount === resultLimit) break
       }

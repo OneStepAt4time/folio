@@ -1,10 +1,12 @@
 import { lookup, transaction } from './database'
+import { validCreators } from './epub-limits'
 import { forget, guard, isFileId, legacy, remember, sampleId } from './storage'
 
 export interface Entry {
   id: string
   title: string
   author: string
+  creators?: string[]
   fingerprint?: string
   identifier?: string
   edition?: string
@@ -166,6 +168,7 @@ export async function deleteBook(id: string, onlyBatch?: string, damaged = false
 export function metadata(source: Entry) {
   const { id, title, author } = source
   const item: Entry = { id, title, author }
+  if (source.creators?.length) item.creators = source.creators
   for (const field of ['fingerprint', 'edition', 'identifier', 'subtitle', 'series', 'language'] as const) {
     if (source[field]) item[field] = source[field]
   }
@@ -185,6 +188,7 @@ export function isEntry(key: unknown, value: unknown): value is Entry {
     && (!('fingerprint' in value) || isFileId(value.fingerprint))
     && 'title' in value && short(value.title)
     && 'author' in value && typeof value.author === 'string' && value.author.length <= 4096
+    && (!('creators' in value) || validCreators(value.creators))
     && (!('identifier' in value) || short(value.identifier))
     && (!('edition' in value) || isFileId(value.edition))
     && (!('series' in value) || short(value.series))

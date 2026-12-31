@@ -51,11 +51,27 @@ test('in visual pagination, focusing a link on another page reveals it and annou
   await expect(page.getByRole('slider')).toHaveValue('1')
 })
 
+test('the chapter is a named keyboard stop for paging after skipping to the book', async ({ page }) => {
+  await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
+  await page.evaluate(() => document.fonts.ready)
+  await page.getByRole('link', { name: 'Skip to the book' }).press('Enter')
+  await expect(page.getByRole('main')).toBeFocused()
+  await page.keyboard.press('Tab')
+  const chapter = page.getByRole('region', { name: 'Chapter 1 of 37' })
+  await expect(chapter).toBeFocused()
+  await page.keyboard.press('PageDown')
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  await expect(chapter).toBeFocused()
+})
 
 test('external scrolling and find-like jumps reconcile the visible page, slider and saved place', async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
   const viewport = page.locator('#viewport')
+  // Chromium Find skips overflow:hidden even though scrollIntoView still works.
+  await expect(viewport).toHaveCSS('overflow-x', 'auto')
   const last = page.getByRole('article').getByRole('paragraph').last()
   const progress = page.getByRole('slider')
   const mark = page.getByRole('button', { name: 'Bookmark this position' })
@@ -75,4 +91,14 @@ test('external scrolling and find-like jumps reconcile the visible page, slider 
   await expect(page.getByText(/^Page 1 of/)).toBeVisible()
   await page.reload()
   await expect(page.getByRole('article').getByRole('heading').first()).toBeInViewport()
+})
+
+test('a page turn updates the live counter without replacing the same chapter label', async ({ page }) => {
+  await page.goto('./index.html')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  const original = await page.locator('#chapter-count').evaluateHandle(element => element.firstChild)
+  await page.locator('#next').press('Enter')
+  await expect(page.locator('#page-count')).toHaveText(/Page 2 of/)
+  expect(await original.evaluate(node => node?.isConnected)).toBe(true)
 })

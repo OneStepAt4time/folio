@@ -6,6 +6,7 @@
 interface Part { start: number; range: Range }
 interface Index { parts: Part[]; length: number; anchors: Map<string, number> }
 const indexed = new WeakMap<DocumentFragment, Index>()
+const maxPartNodes = 1800
 
 export async function indexChapter(source: DocumentFragment, signal?: AbortSignal) {
   const anchors = new Map<string, number>()
@@ -37,9 +38,12 @@ export async function indexChapter(source: DocumentFragment, signal?: AbortSigna
       lastYield = performance.now()
     }
     const units = length - part.start
+    // Empty elements cannot start another part at the same text offset.
+    // Stop safely if further splitting would lose anchors or semantics.
+    if (!units && nodes >= maxPartNodes) throw new Error('Too many empty elements in this chapter. Try another edition.')
     // Prefer a complete block. A very large list or paragraph may itself
     // exceed the budget, so a safe fallback also handles inline content.
-    if (units && (nodes >= 1800 || units >= 32768 ||
+    if (units && (nodes >= maxPartNodes || units >= 32768 ||
       ((nodes >= 1200 || units >= 24000) && node instanceof Element &&
         node.matches('p,li,h1,h2,h3,h4,h5,h6,div,section,figure,table,tr,blockquote,pre')))) split(node)
     nodes++

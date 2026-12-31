@@ -7,15 +7,61 @@ import { el, removeButton, setCover, textElement } from './ui'
 const pageSize = 24
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 
+function authors(entry: Entry) {
+  return entry.creators?.join(', ') || entry.author
+}
+
 function compare(by: string, a: Entry, b: Entry) {
   if (by === 'recent' && a.opened !== b.opened) return (b.opened ?? 0) - (a.opened ?? 0)
   if (by === 'added' && a.added !== b.added) return (b.added ?? 0) - (a.added ?? 0)
-  return (by === 'author' ? collator.compare(a.author, b.author) : 0)
-    || collator.compare(a.title, b.title) || collator.compare(a.author, b.author) || collator.compare(a.id, b.id)
+  if (by === 'series') {
+    if (Boolean(a.series) !== Boolean(b.series)) return a.series ? -1 : 1
+    if (a.series && b.series) {
+      const name = collator.compare(a.series, b.series)
+      if (name) return name
+      // Unnumbered volumes follow the numbered run, including volume zero.
+      if (a.sequence !== b.sequence) return (a.sequence ?? Infinity) - (b.sequence ?? Infinity)
+    }
+  }
+  const author = () => collator.compare(authors(a), authors(b))
+  return (by === 'author' ? author() : 0)
+    || collator.compare(a.title, b.title) || author() || a.id.localeCompare(b.id, 'en')
 }
 
 function searchText(text: string) {
   return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+}
+
+// Bound the preview without hiding the full title, creator list or series.
+const previewLength = 96
+function preview(value: string) {
+  return value.length > previewLength
+    ? value.slice(0, previewLength).replace(/[\uD800-\uDBFF]$/u, '') + '…' : value
+}
+
+function bookDetails(entry: Entry) {
+  const fields = document.createElement('dl')
+  function field(name: string, ...values: string[]) {
+    fields.append(textElement('dt', name))
+    for (const value of values) {
+      const text = textElement('dd', value)
+      text.dir = 'auto'
+      fields.append(text)
+    }
+  }
+  if (entry.title.length > previewLength) field('Title', entry.title)
+  if (entry.subtitle) field('Subtitle', entry.subtitle)
+  if (entry.creators && entry.creators.length > 1) field('Creators', ...entry.creators)
+  else if (entry.author.length > previewLength) field('Author', entry.author)
+  if (entry.series && entry.series.length > previewLength) field('Series', entry.series)
+  if (entry.language) field('Language', entry.language)
+  if (entry.identifier) field('Identifier', entry.identifier)
+  if (!fields.childElementCount) return
+  const details = document.createElement('details')
+  const summary = textElement('summary', 'Book details')
+  summary.setAttribute('aria-label', 'Book details for ' + entry.title)
+  details.append(summary, fields)
+  return details
 }
 
 /** The worker generates 320px thumbnails. Older oversized originals keep
@@ -80,18 +126,25 @@ export function initShelf(
         observer.observe(cover)
       }
       const label = document.createElement('span')
-      const title = textElement('strong', entry.title)
+      const title = textElement('strong', preview(entry.title))
       title.dir = 'auto'
-      const author = textElement('span', entry.author)
+      const author = textElement('span', preview(entry.author))
       author.dir = 'auto'
       label.append(title, author)
-      if (entry.series) label.append(textElement('span', entry.series + (entry.sequence ? ` · ${entry.sequence}` : '')))
+      if (entry.series) {
+        const order = entry.sequence === undefined ? '' : ` · ${entry.sequence}`
+        const series = textElement('span', preview(entry.series) + order)
+        series.dir = 'auto'
+        label.append(series)
+      }
       if (entry.detached) label.append(textElement('span', 'Reopen original EPUB'))
       if (entry.id === current()) button.setAttribute('aria-current', 'true')
       button.append(cover, label)
       button.onclick = () => entry.detached ? locate() : open(entry.id)
       wrapper.append(button)
       if (entry !== sample) wrapper.append(removeButton('Remove ' + entry.title, () => remove(entry, false)))
+      const details = bookDetails(entry)
+      if (details) wrapper.append(details)
     }
     list.append(wrapper)
   }
@@ -99,8 +152,8 @@ export function initShelf(
   function render() {
     clear()
     const term = searchText(search.value.trim())
-    const matches = term ? entries.filter(entry => searchText([entry.title, entry.subtitle, entry.author,
-      entry.series, entry.language, entry.identifier].join(' ')).includes(term)) : entries
+    const matches = term ? entries.filter(entry => searchText([entry.title, entry.subtitle, authors(entry),
+      entry.series, entry.sequence, entry.language, entry.identifier].join(' ')).includes(term)) : entries
     if (offset >= matches.length) offset = 0
     const end = Math.min(matches.length, offset + pageSize)
     for (const item of matches.slice(offset, end)) row(item)

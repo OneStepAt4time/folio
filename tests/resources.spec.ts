@@ -95,6 +95,34 @@ test('near-limit nested chapters only lay out the part in view, preserving full 
   await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('excessive blank paragraphs leave the first text readable and preserve link offsets', async ({ page }) => {
+  const body = '<p><br/></p>'.repeat(12000) +
+    '<p><a href="#end">Next</a></p><p id="end">Full text</p>'
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(body))
+  const link = page.getByRole('link', { name: 'Next', exact: true })
+  await expect(link).toBeVisible()
+  expect(await page.locator('#content p').count()).toBeLessThan(20)
+  await expect(link).toBeInViewport()
+  await link.click()
+  await expect(page.getByText('Full text')).toBeInViewport()
+  await expect(page).toHaveURL(/\/0\/4$/)
+})
+
+test('excessive empty markup with anchors fails safely while normal breaks and anchors survive', async ({ page }) => {
+  const anchors = Array.from({ length: 2000 }, (_, i) => '<br id="line' + String(i) + '"/>')
+  await page.goto('./index.html')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  await page.locator('#file').setInputFiles(await illustrated(anchors.join('') + '<p>After anchors</p>'))
+  await expect(page.locator('#notice')).toContainText('Too many empty elements')
+  await expect(page.locator('#content.sample h2')).toBeVisible()
+  const control = '<p>One<br/><br/><br/><br/><br/><br id="line"/>Two</p>'
+  await page.locator('#file').setInputFiles(await illustrated(control))
+  await expect(page.locator('#content')).toHaveText('OneTwo')
+  await expect(page.locator('#content br')).toHaveCount(6)
+  await expect(page.locator('#epub-line')).toHaveCount(1)
+})
+
 test('an import can be cancelled during chapter construction before replacing the current book', async ({ page }) => {
   await page.goto('./index.html')
   await expect(page.locator('#content.sample h2')).toBeVisible()

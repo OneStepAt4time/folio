@@ -13,6 +13,10 @@ Folio builds a portable HTML document. The browser opens publications, lays out 
 
 [Large chapter views](../src/chapter-view.ts) keep the complete source available to search while bounding the work of CSS column layout. During a cancellable tree walk the reader prefers block boundaries after 1,200 nodes or 24,000 UTF-16 units. It can split a long text node without cutting a surrogate pair. Each part remembers its original offset. Moving between parts, following anchors, searching and restoring use chapter coordinates throughout. A part number appears next to the chapter count. Continuous scrolling and browser Find operate within the mounted part. Use Folio search to find text across the book.
 
+The worker collapses runs of more than 64 adjacent, unlabelled empty paragraphs, divs or line breaks to four spacers. When a part already has 1,800 nodes without any text or image units and another node follows, the reader reports the problem instead of creating indistinguishable positions.
+
+For a chapter index longer than 65,536 UTF-16 units, a temporary local worker finds matching offsets. Closing the search or replacing the query terminates it immediately. Each scan has a 30-second timeout and returns at most the remaining number of results within the 100-result limit.
+
 A session dispatches one request at a time. Cancelled requests waiting in the queue skip their reads. For an operation already in flight, the session drains the reply before dispatching the next request. Switching books closes the old worker. A worker crash or request timeout ends the session and requires reopening the book.
 
 ### References and illustrations
@@ -49,6 +53,8 @@ Folio opens an [IndexedDB database](../src/database.ts) named `folio`. Its norma
 ### How Folio recognizes a book
 
 [The catalog](../src/catalog.ts) uses a SHA-256 digest of the ZIP directory to find candidate files. A title and author match can identify older entries with whole-file IDs. To recognize an exact duplicate, Folio compares the two files in 1 MiB blocks. If a different file already owns the proposed ID, Folio generates a fresh ID. The sample has a dedicated key that must change if its edition changes.
+
+The shelf previews long labels and offers full details. A publication retains up to 16 creators. Series sort uses numeric order, including zero and fractional volumes, followed by unnumbered titles in that series. Books without a series follow the named series. Older records with a single author field remain readable and can acquire creator details on reopening.
 
 Recompressing a book can change the directory digest. For eligible books with a package identifier, the worker derives another digest from that identifier and the ordered spine paths, uncompressed sizes and CRCs. [Edition matching](../src/edition.ts) requires one saved candidate with matching metadata and no conflicting progress for the incoming ID. If the reader chooses the saved copy, Folio compares chapter paths and rendered fragments in sequence before reopening it. This extra pass can read every chapter of both books. A failed comparison keeps the copies separate.
 

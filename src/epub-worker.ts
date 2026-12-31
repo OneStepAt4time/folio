@@ -1,4 +1,4 @@
-import { MAX_CHAPTERS, MAX_XML_NODES } from './epub-limits'
+import { MAX_CHAPTERS, MAX_CREATORS, MAX_LABEL, MAX_XML_NODES } from './epub-limits'
 import { rasterize } from './epub-vector'
 import {
   BookError, LimitError, INVALID_EPUB, PROTECTED_EPUB, invalid, openArchive, resolveRef,
@@ -61,12 +61,12 @@ function hasText(node: XmlNode) {
   return false
 }
 
-function label(node?: XmlNode) {
+function label(node?: XmlNode | string) {
   let value = ''
   let space = false
   let remaining = 8192
   if (!node) return value
-  for (const text of strings(node)) {
+  for (const text of typeof node === 'string' ? [node] : strings(node)) {
     for (const char of text) {
       if (--remaining < 0) return value
       if (/[\u200b\u202a-\u202e\u2066-\u2069\ufeff]/u.test(char)) continue
@@ -74,7 +74,7 @@ function label(node?: XmlNode) {
         space = value.length > 0
         continue
       }
-      if (value.length + Number(space) + char.length > 512) return value
+      if (value.length + Number(space) + char.length > MAX_LABEL) return value
       value += space ? ' ' + char : char
       space = false
     }
@@ -213,7 +213,7 @@ function describe(pkg: XmlNode, metadata: XmlNode): PublicationMetadata {
   let calibreIndex: string | undefined
   for (const meta of elements(metadata, 'meta')) {
     const { name, content, property, refines } = meta.attrs
-    if (name === 'calibre:series') calibreSeries = content?.trim().slice(0, 512)
+    if (name === 'calibre:series') calibreSeries = label(content)
     if (name === 'calibre:series_index') calibreIndex = content
     if (property === 'belongs-to-collection') series.push(meta)
     if (!property || !refines?.startsWith('#')) continue
@@ -230,11 +230,11 @@ function describe(pkg: XmlNode, metadata: XmlNode): PublicationMetadata {
   for (const node of elements(metadata, 'creator')) {
     const creator = label(node)
     if (creator) creators.push(creator)
-    if (creators.length === 16) break
+    if (creators.length === MAX_CREATORS) break
   }
   const result: PublicationMetadata = {
     title: label(main ?? titles.find(title => title !== subtitle) ?? titles[0]) || 'Untitled',
-    author: creators.join(', ').slice(0, 512).replace(/[\uD800-\uDBFF]$/u, '') || 'Unknown author',
+    author: creators.join(', ').slice(0, MAX_LABEL).replace(/[\uD800-\uDBFF]$/u, '') || 'Unknown author',
     creators,
   }
   if (subtitle && titles.length > 1) result.subtitle = label(subtitle)
@@ -276,6 +276,14 @@ function vectorTitle(node: XmlNode) {
     if (child && typeof child !== 'string') return label(child)
   }
   return ''
+}
+
+// Only plain spacing can be collapsed without losing text, anchors or labels.
+function spacer(node: XmlNode) {
+  if (!['br', 'p', 'div'].includes(node.tag) || Object.keys(node.attrs).length) return false
+  const child = node.children[0]
+  return !node.children.length || (node.children.length === 1 && child !== undefined && typeof child !== 'string'
+    && child.tag === 'br' && !child.children.length && !Object.keys(child.attrs).length)
 }
 
 // Retain only validated semantics. Details are always expanded, so hidden
@@ -329,14 +337,25 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
     }
   }
   const inSvg = graphic || tag === 'svg'
+  let blanks = 0
+  function finishSpacing() {
+    // Keep ordinary layout intact. Reduce very long runs to a visible break.
+    if (blanks > 64) children.length -= blanks - 4
+    blanks = 0
+  }
   for (const child of node.children) {
     if (typeof child === 'string') {
+      finishSpacing()
       if (!inSvg) children.push(child)
     } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
       if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
-      children.push(content(child, path, localImage, vectors, inSvg))
+      const item = content(child, path, localImage, vectors, inSvg)
+      if (spacer(item)) blanks++
+      else finishSpacing()
+      children.push(item)
     }
   }
+  finishSpacing()
   return { tag, attrs, children }
 }
 
