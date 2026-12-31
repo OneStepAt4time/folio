@@ -2,15 +2,30 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fffdf9">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fffefa">
+  <script id="initial-theme">
+    // Choose the paper before the stylesheet and deferred reader are parsed.
+    (() => {
+      let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'paper'
+      try {
+        const saved = JSON.parse(localStorage.getItem('folio.v1.appearance'))?.theme
+        if (['paper', 'sand', 'night'].includes(saved)) theme = saved
+      } catch {
+        // A blocked or unreadable preference leaves the system default intact.
+      }
+      document.documentElement.dataset.theme = theme
+      document.querySelector('meta[name="theme-color"]').content =
+        theme === 'night' ? '#202122' : theme === 'sand' ? '#f5e9d1' : '#fffefa'
+    })()
+  </script>
   <meta name="description" content="Read EPUB books offline in your browser. Open a file, search chapters, and save your place on this device.">
   <title>Folio · EPUB reader</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23bb4f28' d='M1 6Q10 6 15 11V29Q10 24 1 24M17 11Q22 6 31 6V24Q22 24 17 29'/%3E%3C/svg%3E">
   <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
-  <a class="skip" href="#reader">Skip to the book</a>
+  <a id="skip" class="skip" href="#reader">Skip to the book</a>
   <header id="toolbar">
     <div class="brand-area">
       <div class="brand">
@@ -24,8 +39,8 @@
     <div class="tools">
       <button id="library" aria-label="Library" data-icon="LibraryBig"><span>Library</span></button>
       <button id="search" aria-label="Search book" data-icon="Search"></button>
-      <button id="appearance" aria-label="Reading settings" popovertarget="settings">Aa</button>
-      <button id="bookmark" aria-label="Add bookmark" aria-pressed="false" data-icon="Bookmark"></button>
+      <button id="appearance" aria-label="Aa — Reading settings" popovertarget="settings">Aa</button>
+      <button id="bookmark" aria-label="Bookmark this position" aria-describedby="mark-help" aria-pressed="false" data-icon="Bookmark"></button>
       <button id="expand" aria-label="Enter full screen" data-icon="Maximize"></button>
       <span class="divider"></span>
       <button id="open" class="primary" data-icon="Plus" aria-label="Open EPUB"><span>Open EPUB</span></button>
@@ -36,18 +51,19 @@
   <aside id="sidebar" aria-label="Book navigation">
     <section class="book-info" aria-label="Current book">
       <div id="cover"></div>
-      <div><h1 id="book-title"></h1><p id="author"></p></div>
+      <div><h1 id="book-title" dir="auto"></h1><p id="author" dir="auto"></p></div>
       <button id="close-drawer" aria-label="Close sidebar" data-icon="X"></button>
     </section>
-    <div class="tabs">
-      <button id="index" aria-pressed="true" data-icon="List">Contents</button>
-      <button id="saved" aria-pressed="false" data-icon="Bookmark">Bookmarks</button>
+    <div class="tabs" role="tablist" aria-label="Book sections">
+      <button id="index" role="tab" aria-selected="true" aria-controls="chapters" data-icon="List">Contents</button>
+      <button id="saved" role="tab" aria-selected="false" aria-controls="marks" tabindex="-1" data-icon="Bookmark">Bookmarks</button>
     </div>
-    <nav id="chapters" aria-label="Table of contents"></nav>
-    <section id="marks" aria-label="Bookmarks" hidden></section>
+    <section id="chapters" role="tabpanel" aria-labelledby="index"></section>
+    <section id="marks" role="tabpanel" aria-labelledby="saved" tabindex="0" hidden></section>
   </aside>
 
-  <main id="reader" tabindex="-1" aria-label="Reader">
+  <p id="mark-help" hidden>Save or remove the exact passage. Other bookmarks on this page stay in place.</p>
+  <main id="reader" tabindex="-1" aria-label="Reader" aria-describedby="mode-help">
     <h1 id="reader-title"></h1>
     <div id="stage">
       <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft"></button>
@@ -55,7 +71,10 @@
       <button id="next" class="turn" aria-label="Next page" data-icon="ChevronRight"></button>
     </div>
     <footer>
-      <span id="chapter-count"></span>
+      <span>
+        <span id="chapter-count"></span>
+        <span id="book-progress" title="Estimated progress, with equal weight for each chapter"></span>
+      </span>
       <input id="progress" type="range" min="1" max="1" value="1" aria-label="Page in chapter">
       <span id="page-count" aria-live="polite"></span>
     </footer>
@@ -64,7 +83,15 @@
   <dialog id="drawer" aria-label="Contents and bookmarks"></dialog>
 
   <section id="settings" popover aria-label="Reading settings">
-    <div class="row"><h2>Reading settings</h2><button aria-label="Close settings" data-icon="X" popovertarget="settings" popovertargetaction="hide"></button></div>
+    <div class="row"><h2>Reading settings</h2><button aria-label="Close settings" data-icon="X" popovertarget="settings" popovertargetaction="hide" autofocus></button></div>
+    <div class="row">
+      <label for="layout">Reading mode</label>
+      <select id="layout" aria-describedby="mode-help">
+        <option value="pages">Pages</option>
+        <option value="scroll">Continuous</option>
+      </select>
+    </div>
+    <p id="mode-help">Pages divide the chapter visually. For screen readers, choose Continuous in reading settings.</p>
     <div class="row">
       <label for="font">Font</label>
       <select id="font">
@@ -145,10 +172,10 @@
       <button value="cancel">Cancel import</button>
     </form>
   </dialog>
-  <dialog id="confirm" aria-labelledby="remove-title">
+  <dialog id="confirm" role="alertdialog" aria-labelledby="remove-title" aria-describedby="remove-message">
     <h2 id="remove-title">Remove book?</h2>
     <p id="remove-message"></p>
-    <div class="row"><button data-close>Cancel</button><button class="primary" id="remove">Remove book</button></div>
+    <div class="row"><button data-close autofocus>Cancel</button><button class="primary" id="remove">Remove book</button></div>
   </dialog>
   <div id="storage-state" role="status"></div>
   <div id="import" hidden>

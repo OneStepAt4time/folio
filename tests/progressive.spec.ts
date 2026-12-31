@@ -116,7 +116,7 @@ test('a renamed file keeps the bookmarks of a library created before progressive
   }, Array.from(buffer))
   await page.locator('#file').setInputFiles({ name: 'renamed.epub', mimeType, buffer })
   await expect(page.getByText(lastLine)).toBeInViewport()
-  await expect(page.getByRole('button', { name: 'Remove bookmark' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Bookmark this position', pressed: true })).toBeVisible()
   await page.getByRole('button', { name: 'Library' }).click()
   await expect(page.getByRole('dialog').getByText('Wind & Sea', { exact: true })).toHaveCount(1)
 })

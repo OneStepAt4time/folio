@@ -231,6 +231,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       return sampleId
     })
     if (loading.signal.aborted) return
+    if (initialId === sampleId) return open(sampleId)
     show(sampleId, sample)
     if (last !== sampleId) open(last)
   }).catch((error: unknown) => {

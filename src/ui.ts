@@ -66,11 +66,19 @@ export function initControls() {
     if (button.hasAttribute('data-close')) button.onclick = () => button.closest('dialog')?.close()
   }
   for (const dialog of document.querySelectorAll('dialog')) {
-    dialog.onclick = event => {
-      if (event.target !== dialog) return
+    let press: number | undefined
+    const outside = (event: PointerEvent) => {
       const rect = dialog.getBoundingClientRect()
-      if (event.clientX < rect.left || event.clientX > rect.right
-        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
+      return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom)
+    }
+    dialog.onpointerdown = event => {
+      press = event.isPrimary && event.button === 0 && outside(event) ? event.pointerId : undefined
+    }
+    dialog.onpointercancel = () => { press = undefined }
+    dialog.onpointerup = event => {
+      if (press === event.pointerId && outside(event)) dialog.close()
+      press = undefined
     }
   }
 
@@ -91,11 +99,16 @@ export function initAppearance(reflow: () => void) {
   const themes = document.querySelectorAll<HTMLButtonElement>('.themes button')
   const smaller = el('smaller', HTMLButtonElement)
   const larger = el('larger', HTMLButtonElement)
+  const layout = el('layout', HTMLSelectElement)
   const font = el('font', HTMLSelectElement)
   const leading = el('leading', HTMLSelectElement)
   function apply(save = true) {
     document.documentElement.dataset.theme = prefs.theme
+    const chrome = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (chrome) chrome.content = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim()
     const reader = el('reader')
+    reader.dataset.layout = prefs.layout
+    layout.value = prefs.layout
     reader.dataset.font = prefs.font
     reader.style.setProperty('--reading-size', `${prefs.size / 16}rem`)
     reader.style.setProperty('--leading', prefs.leading)
@@ -111,6 +124,7 @@ export function initAppearance(reflow: () => void) {
   for (const button of themes) button.onclick = () => { prefs.theme = button.dataset.theme ?? 'paper'; apply() }
   smaller.onclick = () => { prefs.size--; apply() }
   larger.onclick = () => { prefs.size++; apply() }
+  layout.onchange = () => { prefs.layout = layout.value; apply() }
   font.onchange = () => { prefs.font = font.value; apply() }
   leading.onchange = () => { prefs.leading = leading.value; apply() }
   el('reset').onclick = () => { prefs = { ...defaults }; apply() }
@@ -131,18 +145,28 @@ export function initPanel() {
     document.body.classList.toggle('collapsed', !narrow.matches && collapsed)
   }
   function move() {
-    if (narrow.matches) drawer.append(aside)
-    else {
+    const active = document.activeElement
+    const focused = active instanceof HTMLElement && aside.contains(active) ? active : null
+    if (narrow.matches) {
+      drawer.append(aside)
+      if (focused && !drawer.open) drawer.showModal()
+    } else {
+      if (drawer.open) collapsed = false
       drawer.close()
       el('reader').before(aside)
     }
     update()
+    if (focused) {
+      if (focused === el('close-drawer') && !narrow.matches) panel.focus()
+      else focused.focus()
+    }
   }
   panel.onclick = () => {
     if (narrow.matches) drawer.showModal()
     else collapsed = !collapsed
     update()
-    aside.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+    if (narrow.matches) aside.scrollTop = 0
+    else aside.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
   }
   el('close-drawer').onclick = () => drawer.close()
   drawer.onclose = update

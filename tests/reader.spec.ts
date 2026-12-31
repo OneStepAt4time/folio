@@ -39,7 +39,7 @@ test('a literal search jumps to the same passage after reflow and reload', async
   await query.fill(passage.toUpperCase())
   await page.getByRole('dialog').getByRole('button').filter({ hasText: passage }).click()
   await expect(line).toBeInViewport()
-  await button(page, 'Reading settings').click()
+  await button(page, 'Aa — Reading settings').click()
   await button(page, 'Increase font size').click()
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -49,12 +49,12 @@ test('a literal search jumps to the same passage after reflow and reload', async
 })
 
 test('reading settings persist across reloads', async ({ page }) => {
-  await button(page, 'Reading settings').click()
+  await button(page, 'Aa — Reading settings').click()
   await button(page, 'Dark').click()
   await button(page, 'Increase font size').click()
 
   await page.reload()
-  await button(page, 'Reading settings').click()
+  await button(page, 'Aa — Reading settings').click()
   await expect(button(page, 'Dark')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByText('22 px')).toBeVisible()
 })
@@ -68,7 +68,7 @@ test('a damaged position does not discard the other valid bookmarks', async ({ p
   })
   await page.reload()
   await expect(page.getByText('Chapter 1 of 37')).toBeVisible()
-  await button(page, 'Bookmarks').click()
+  await page.getByRole('tab', { name: 'Bookmarks' }).click()
   await expect(page.getByRole('button', { name: /Remove bookmark \d+/ })).toHaveCount(1)
   await page.getByRole('button', { name: /The Wager/ }).click()
   await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
@@ -76,31 +76,31 @@ test('a damaged position does not discard the other valid bookmarks', async ({ p
 
 test('bookmarks survive a reload and lead back to the marked page', async ({ page }) => {
   await button(page, 'Next page').click()
-  await button(page, 'Add bookmark').click()
+  await page.getByRole('button', { name: 'Bookmark this position', pressed: false }).click()
   await page.getByRole('button', { name: /The Wager/ }).click()
   await page.reload()
   await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
 
-  await button(page, 'Bookmarks').click()
+  await page.getByRole('tab', { name: 'Bookmarks' }).click()
   await page.getByRole('button', { name: /Mr\. Phileas Fogg/ }).click()
   await expect(page.getByText(/^Page 2 of /)).toBeVisible()
-  await button(page, 'Remove bookmark').click()
+  await page.getByRole('button', { name: 'Bookmark this position', pressed: true }).click()
   await expect(page.getByText('No bookmarks yet')).toBeVisible()
 })
 
 test('the library keeps each book’s reading position and bookmarks separate', async ({ page }) => {
   await page.keyboard.press('ArrowRight')
-  await button(page, 'Add bookmark').click()
+  await page.getByRole('button', { name: 'Bookmark this position', pressed: false }).click()
   await page.locator('#file').setInputFiles(await makeEpub(3))
   await expect(page.getByRole('heading', { name: 'Wind & Sea' })).toBeVisible()
-  await expect(button(page, 'Add bookmark')).toBeVisible()
-  await button(page, 'Bookmarks').click()
+  await expect(page.getByRole('button', { name: 'Bookmark this position', pressed: false })).toBeVisible()
+  await page.getByRole('tab', { name: 'Bookmarks' }).click()
   await expect(page.getByText('No bookmarks yet')).toBeVisible()
 
   await button(page, 'Library').click()
   await page.getByRole('button', { name: /Around the World in Eighty Days/ }).click()
   await expect(page.getByText(/^Page 2 of /)).toBeVisible()
-  await expect(button(page, 'Remove bookmark')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Bookmark this position', pressed: true })).toBeVisible()
 })
 
 test('removing a book clears its saved position even when the file is opened again', async ({ page }) => {
@@ -111,7 +111,7 @@ test('removing a book clears its saved position even when the file is opened aga
 
   await button(page, 'Library').click()
   await button(page, 'Remove Wind & Sea').click()
-  await expect(page.getByRole('dialog', { name: 'Remove book?' })).toBeVisible()
+  await expect(page.getByRole('alertdialog', { name: 'Remove book?' })).toBeVisible()
   await button(page, 'Remove book').click()
   await expect(page.getByRole('heading', { name: 'Around the World in Eighty Days' })).toBeVisible()
 

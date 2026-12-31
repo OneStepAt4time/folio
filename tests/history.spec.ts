@@ -1,0 +1,61 @@
+import { expect, test } from '@playwright/test'
+import { makeEpub } from './fixtures'
+
+test('Back, Forward and a copied reading link recover pages without opening other chapters', async ({ page, context }) => {
+  await page.goto('./index.html')
+  await page.evaluate(() => document.fonts.ready)
+  await expect(page.getByText('0% of book', { exact: true })).toBeVisible()
+  await page.keyboard.press('PageDown')
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  await expect(page).toHaveURL(/#folio=1\/verne-en-towle\/0\/[1-9]\d*$/)
+  const link = page.url()
+  await page.getByRole('button', { name: /The Wager/ }).click()
+  await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
+  await expect(page.getByText('5% of book', { exact: true })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  await expect(page.getByText('Chapter 1 of 37')).toBeVisible()
+  await page.goForward()
+  await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
+  const other = await context.newPage()
+  await other.goto(link)
+  await expect(other.getByRole('slider')).toHaveValue('2')
+  await expect(other.getByText('Chapter 1 of 37')).toBeVisible()
+})
+
+test('links resolve an imported book only from the same local library', async ({ page, context, browser }) => {
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+  await page.getByRole('link', { name: 'Go ashore' }).click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  await expect(page.getByText('100% of book', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/#folio=1\/[a-f0-9]{64}\/1\/\d+$/)
+  const link = page.url()
+  await page.getByRole('button', { name: 'Previous page' }).click()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: /Around the World/ }).click()
+  await expect(page.getByText('Chapter 1 of 37')).toBeVisible()
+  const other = await context.newPage()
+  await other.goto(link)
+  await expect(other.getByText('At last, dry land!')).toBeInViewport()
+
+  const empty = await browser.newContext({ offline: true })
+  try {
+    const fresh = await empty.newPage()
+    await fresh.goto(link)
+    await expect(fresh.getByText('Chapter 1 of 37')).toBeVisible()
+    await expect(fresh.locator('#notice')).not.toBeEmpty()
+  } finally {
+    await empty.close()
+  }
+})
+
+test('malformed reading links cannot navigate outside the mounted book', async ({ page }) => {
+  await page.goto('./index.html#folio=1/verne-en-towle/9007199254740991/5')
+  await expect(page.getByText('Chapter 1 of 37')).toBeVisible()
+  await expect(page.getByRole('slider')).toHaveValue('1')
+  await page.goto('./index.html#folio=1/verne-en-towle/0/999999999')
+  await expect(page.getByRole('slider')).toHaveValue('1')
+  await page.keyboard.press('PageDown')
+  await expect(page.getByRole('slider')).toHaveValue('2')
+})
