@@ -43,8 +43,9 @@ function lengthOf(content: DocumentFragment) {
   return chapterLength(content) ?? textLength(content)
 }
 // A reload resumes the library, including repairs or changes from another tab.
-// Pasting a link into a new tab carries a fragment but no history state.
-let requested = history.state === location.hash ? undefined : readingLink()
+// A pasted link has no history state. On reload the URL can lag behind
+// the current entry if a deferred scroll update ran during navigation.
+let requested = history.state === null ? readingLink() : undefined
 
 function save() {
   persistLocation(id, state.location)

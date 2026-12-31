@@ -23,6 +23,22 @@ test('Back, Forward and a copied reading link recover pages without opening othe
   await expect(other.getByText('Chapter 1 of 37')).toBeVisible()
 })
 
+test('a reload keeps the saved page if the fragment lags behind the history entry', async ({ page }) => {
+  await page.goto('./index.html')
+  await page.evaluate(() => document.fonts.ready)
+  const first = page.url()
+  await page.keyboard.press('PageDown')
+  const progress = page.getByRole('slider')
+  await expect(progress).toHaveValue('2')
+  const second = page.url()
+  expect(second).not.toBe(first)
+  // Firefox can retain the earlier URL if replaceState races a reload.
+  await page.evaluate(url => { history.replaceState(history.state, '', url) }, first)
+  await page.reload()
+  await expect(progress).toHaveValue('2')
+  await expect(page).toHaveURL(second)
+})
+
 test('links resolve an imported book only from the same local library', async ({ page, context, browser }) => {
   await page.goto('./index.html')
   await page.locator('#file').setInputFiles(await makeEpub(3))
