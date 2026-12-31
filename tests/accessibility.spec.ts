@@ -53,6 +53,8 @@ test('in visual pagination, focusing a link on another page reveals it and annou
 
 test('the chapter is a named keyboard stop for paging after skipping to the book', async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
+  await page.evaluate(() => document.fonts.ready)
   await page.getByRole('link', { name: 'Skip to the book' }).press('Enter')
   await expect(page.getByRole('main')).toBeFocused()
   await page.keyboard.press('Tab')
@@ -65,6 +67,7 @@ test('the chapter is a named keyboard stop for paging after skipping to the book
 
 test('external scrolling and find-like jumps reconcile the visible page, slider and saved place', async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
   const viewport = page.locator('#viewport')
   // Chromium Find skips overflow:hidden even though scrollIntoView still works.

@@ -5,6 +5,7 @@ test.use({ hasTouch: true })
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
 })
 

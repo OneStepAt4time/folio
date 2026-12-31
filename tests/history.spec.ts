@@ -3,6 +3,7 @@ import { makeEpub } from './fixtures'
 
 test('Back, Forward and a copied reading link recover pages without opening other chapters', async ({ page, context }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
   await expect(page.getByText('0% of book', { exact: true })).toBeVisible()
   await page.keyboard.press('PageDown')
@@ -25,6 +26,7 @@ test('Back, Forward and a copied reading link recover pages without opening othe
 
 test('a reload keeps the saved page if the fragment lags behind the history entry', async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
   const first = page.url()
   await page.keyboard.press('PageDown')
