@@ -96,10 +96,10 @@ export async function generation() {
 }
 
 /** A deleted ID stays fenced even when a later import uses the same key. */
-export function guard(q: Queries, id: string, epoch: number, change: (deleted: boolean) => void) {
+export function guard(q: Queries, id: string, epoch: number, change: (lastDeletion: number) => void) {
   q.get('settings', ['deleted', id], last => {
     if (typeof last === 'number' && last > epoch) throw new Removed()
-    change(typeof last === 'number')
+    change(typeof last === 'number' ? last : 0)
   })
 }
 
@@ -145,17 +145,97 @@ export function record(state: ReadingState, renderer: 1 | 2 = 2) {
   return { schema: 2, renderer, location: state.location, marks: state.marks }
 }
 
+interface Edit {
+  mark: ReadingPosition
+  adding: boolean
+}
+
+interface Batch {
+  token: string
+  edits: Edit[]
+  location?: ReadingPosition
+}
+
 interface Session {
   state: ReadingState
   epoch: number
   count: number
   stored: boolean
-  writing: boolean
-  edits: Map<string, ReadingPosition | null>
+  writing?: Batch
+  edits: Map<string, Edit>
   location?: ReadingPosition
 }
 
 const sessions = new Map<string, Session>()
+
+function batch(session: Session): Batch {
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(18)), byte => byte.toString(16).padStart(2, '0')).join('')
+  const change: Batch = { token, edits: [...session.edits.values()] }
+  if (session.location) change.location = session.location
+  return change
+}
+
+// An in-flight read/modify/write can be aborted when the document unloads.
+// Keep only this tab's unacknowledged edits, never a full state snapshot.
+function journal(id: string, session?: Session) {
+  try {
+    const key = 'folio.v2.pending.' + id
+    if (!session) { sessionStorage.removeItem(key); return }
+    const changes = session.writing ? [session.writing] : []
+    if (session.location || session.edits.size) changes.push(batch(session))
+    if (changes.length) sessionStorage.setItem(key, JSON.stringify({ epoch: session.epoch, changes }))
+    else sessionStorage.removeItem(key)
+  } catch {
+    // IndexedDB is authoritative. When session storage is disabled the
+    // normal write can still complete, but there is no reload fallback.
+    if (session?.writing) status(id, 'Saving changes. Keep this tab open until saving finishes.')
+  }
+}
+
+function validBatch(value: unknown, count: number): value is Batch {
+  return !!value && typeof value === 'object'
+    && 'token' in value && typeof value.token === 'string' && /^[a-f0-9-]{36}$/.test(value.token)
+    && (!('location' in value) || position(value.location, count))
+    && 'edits' in value && Array.isArray(value.edits) && value.edits.length <= maxMarks
+    && value.edits.every((edit: unknown) => !!edit && typeof edit === 'object'
+      && 'mark' in edit && position(edit.mark, count) && 'adding' in edit && typeof edit.adding === 'boolean')
+}
+
+function interrupted(id: string, count: number, lastDeletion: number): Batch[] {
+  try {
+    const json = sessionStorage.getItem('folio.v2.pending.' + id)
+    if (!json || json.length > MiB) return []
+    const value: unknown = JSON.parse(json)
+    if (value && typeof value === 'object' && 'epoch' in value && typeof value.epoch === 'number'
+      && value.epoch >= lastDeletion && 'changes' in value && Array.isArray(value.changes)
+      && value.changes.length <= 2 && value.changes.every((item: unknown) => validBatch(item, count))) {
+      return value.changes
+    }
+  } catch { /* No readable session journal. Use committed data. */ }
+  return []
+}
+
+function applyEdits(state: ReadingState, raw: unknown, changes: Batch[]) {
+  // If the previous document closed after commit but before its callback,
+  // replaying an already applied edit could undo a later edit by another tab.
+  const prior: unknown[] = raw && typeof raw === 'object' && 'receipts' in raw && Array.isArray(raw.receipts)
+    ? raw.receipts.slice(-32) : []
+  const receipts = prior.filter((value): value is string => typeof value === 'string' && value.length === 36)
+  const marks = new Map(state.marks.map(mark => [key(mark), mark]))
+  for (const change of changes) {
+    if (receipts.includes(change.token)) continue
+    receipts.push(change.token)
+    if (change.location) state.location = change.location
+    for (const { mark, adding } of change.edits) {
+      if (adding) marks.set(key(mark), mark)
+      else marks.delete(key(mark))
+    }
+  }
+  if (marks.size > maxMarks) throw new RangeError('Bookmark limit')
+  state.marks = [...marks.values()].sort(order)
+  return { ...record(state), receipts: receipts.slice(-32) }
+}
+
 let redraw: ((id: string) => void) | undefined
 let deletion: ((id: string) => void) | undefined
 
@@ -184,6 +264,7 @@ export function watchState(refresh: (id: string) => void, removed: (id: string) 
 
 export function forget(id: string, epoch?: number) {
   sessions.delete(id)
+  journal(id)
   status(id)
   if (epoch !== undefined) channel?.postMessage({ id, epoch })
   deletion?.(id)
@@ -201,6 +282,12 @@ export async function prepare(id: string, count: number, epoch: number, stored: 
     await transaction('readwrite', q => guard(q, id, epoch, deleted => {
       q.get('reading', id, current => {
         const raw = current ?? (deleted ? null : old)
+        const changes = interrupted(id, count, deleted)
+        if (changes.length && (!raw || compatible(raw))) {
+          state = clean(raw, count)
+          q.store('reading').put(applyEdits(state, raw, changes), id)
+          return
+        }
         if (!raw) return
         const v1 = oldLayout(raw)
           || (current === undefined && typeof raw === 'object' && !('schema' in raw) && !('renderer' in raw))
@@ -218,12 +305,13 @@ export async function prepare(id: string, count: number, epoch: number, stored: 
         migration.committed = v1
       })
     }))
+    journal(id)
     if (migration.committed) remember(id, null)
   } catch (error) {
     if (error instanceof Removed) throw error
     status(id, storageMessage(error))
   }
-  sessions.set(id, { state, count, epoch, stored, writing: false, edits: new Map() })
+  sessions.set(id, { state, count, epoch, stored, edits: new Map() })
   return state
 }
 
@@ -245,16 +333,22 @@ export function persistLocation(id: string, location: ReadingPosition) {
 export function persistMark(id: string, mark: ReadingPosition, adding: boolean) {
   const session = sessions.get(id)
   if (!session) return
-  session.edits.set(key(mark), adding ? mark : null)
+  session.edits.set(key(mark), { mark, adding })
   flush(id, session)
 }
 
 function flush(id: string, session: Session) {
-  if (!session.stored || session.writing || (!session.edits.size && !session.location)) return
-  session.writing = true
+  if (!session.stored) return
+  if (session.writing || (!session.edits.size && !session.location)) {
+    journal(id, session)
+    return
+  }
+  const change = batch(session)
+  session.writing = change
   const { location, edits } = session
   session.edits = new Map()
   delete session.location
+  journal(id, session)
   let next: ReadingState
   // Each command changes a single field in the latest committed record.
   // Never send this tab's snapshot of the other tab's location or marks.
@@ -262,18 +356,10 @@ function flush(id: string, session: Session) {
     q.get('reading', id, raw => {
       if (raw !== undefined && !compatible(raw)) throw new DOMException('Reading format changed', 'VersionError')
       next = clean(raw, session.count)
-      if (location) next.location = location
-      const marks = new Map(next.marks.map(mark => [key(mark), mark]))
-      for (const [k, add] of edits) {
-        if (add) marks.set(k, add)
-        else marks.delete(k)
-      }
-      if (marks.size > maxMarks) throw new RangeError('Bookmark limit')
-      next.marks = [...marks.values()].sort(order)
-      q.store('reading').put(record(next), id)
+      q.store('reading').put(applyEdits(next, raw, [change]), id)
     })
   })).then(() => {
-    session.writing = false
+    delete session.writing
     if (session !== sessions.get(id)) return
     status(id)
     if (!session.edits.size && (session.state.marks.length !== next.marks.length
@@ -284,7 +370,7 @@ function flush(id: string, session: Session) {
     if (edits.size) channel?.postMessage({ id })
     flush(id, session)
   }).catch((error: unknown) => {
-    session.writing = false
+    delete session.writing
     if (session !== sessions.get(id)) return
     if (error instanceof Removed) { forget(id); return }
     // A later edit to the same position wins over a retried one.
