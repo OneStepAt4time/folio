@@ -1,70 +1,95 @@
 # How Folio works
 
-Folio builds a portable HTML document. The browser does the work of opening a publication, laying out its chapters and remembering the reader’s place. There is no application server.
+Folio builds a portable HTML document. The browser opens publications, lays out chapters and stores the library. Reading works offline without an application server. The [bundled novel](../src/example.ts) creates fragments directly from local text and uses the same navigation, search and pagination as imported books.
 
 ## From file to page
 
-1. **Open a seekable file.** [The library](../src/library.ts) passes a browser-backed file to a dedicated [worker session](../src/epub-session.ts). It reads the file by range. The working buffers have fixed upper bounds. Switching books closes the old worker and releases its file handles.
-2. **Read the index.** [The archive reader](../src/epub-archive.ts) uses zip.js to inspect the ZIP directory, check paths and retain handles to entries. Saxes parses XML without fetching external definitions. [The worker](../src/epub-worker.ts) reads the package spine, navigation labels, opening document and optional cover. It recognizes image-only covers and uses numbered labels for chapters without navigation titles until it can read their headings.
-3. **Request one chapter.** The worker reads the corresponding XHTML file. If several chapters share a file, it splits the document at navigation anchors and keeps the parts until a different file is requested. This makes links to notes inside a shared document work without indexing every anchor in the book.
-4. **Build a fresh fragment.** [The renderer](../src/epub.ts) checks the worker’s reply and constructs elements from a short list of formatting tags. It appends text as text. It never mounts a publisher’s XHTML document. It retains up to two recently requested source fragments in a least-recently-used cache.
-5. **Show one chapter.** [The reader](../src/main.ts) keeps the current source for bookmarks and mounts a clone. It swaps chapters only after a successful read. [The image observer](../src/images.ts) requests illustrations when they intersect the viewport. It revokes object URLs when they leave and retains their dimensions for pagination. When supported, the worker scales large images to 1,920 pixels on the longest side and covers to 320 pixels.
+1. **Open a seekable file.** [The library](../src/library.ts) requires a secure context with Web Crypto for imports. A dedicated [worker session](../src/epub-session.ts) reads ranges from a browser-backed file. If the cloned file raises `NotReadableError` in the worker, the owning page checks each requested range and transfers just those bytes over a message port.
+2. **Read the index.** [The archive reader](../src/epub-archive.ts) uses zip.js to check the ZIP directory and retain entry handles. It normalizes paths to NFC, rejects duplicate file paths and skips unsafe entries with a warning. Saxes parses XML with local entity definitions. Internal DTD subsets are rejected. Folio rejects protected reading documents and leaves embedded fonts alone.
+3. **Establish reading order.** [The worker](../src/epub-worker.ts) follows the package spine, including repeated linear items. It skips missing or unsupported items with a warning. EPUB 3 navigation and the EPUB 2 NCX fallback supply labels. Unavailable navigation leaves the spine usable. Folio inspects the opening content for empty front matter and an image-only cover. A successfully generated cover thumbnail can replace a redundant opening cover page.
+4. **Read on demand.** A single XHTML file may contain several chapters. Folio reserves their slots from distinct navigation targets and resolves boundaries in document order when the file opens. It copies formatting ancestors across boundaries so each passage occurs once. The worker keeps the last split document for subsequent requests. [Contents](../src/sidebar.ts) shows up to 128 chapters at a time and refreshes placeholder titles as they become known.
+5. **Build a fresh fragment.** [The renderer](../src/epub.ts) validates worker replies and constructs allowed elements and text nodes. It retains headings, emphasis, language, direction, table relationships and other supported semantics. Publisher scripts, forms, stylesheets and remote images stay inactive. See [the typography decision](typography.md) for the trade-offs. The renderer caches up to two source fragments in least-recently-used order.
+6. **Display the current passage.** [The reader](../src/main.ts) mounts a copy of the current view and keeps the chapter source for bookmarks. Folio reads the opening or saved chapter before replacing the current book. Within a book, a failed chapter read leaves the existing page in place so the reader can choose another chapter.
 
-The [sample novel](../src/example.ts) creates a fragment for each requested chapter directly from bundled text. It uses the same navigation, search and pagination as imported books.
+A session dispatches one request at a time. Cancelled requests waiting in the queue skip their reads. For an operation already in flight, the session drains the reply before dispatching the next request. Switching books closes the old worker. A worker crash or request timeout ends the session and requires reopening the book.
 
-### Cancellation and failures
+### References and illustrations
 
-The worker processes one request at a time. Superseded operations leave the queue before dispatch. If work has already started, the session discards the obsolete response before dispatching the next request. A stalled request terminates the worker after 30 seconds. Open the book again to start a new session.
+An internal link resolves to a chapter and optional anchor, including anchors in another section of a shared XHTML file. A file listed only as `linear="no"` stays outside ordinary chapter navigation and search. [The reference dialog](../src/epub-references.ts) can open it as a note without leaving the current chapter. Chapter and note IDs use separate prefixes. A supported HTTP or HTTPS address opens a copyable preview. Folio never visits that address.
 
-The current page stays visible if a later document is malformed. Choose another chapter from **Contents** to continue. A corrupt illustration does not prevent reading the text.
+[The image observer](../src/images.ts) requests illustrations as they enter the viewport. It revokes object URLs when they leave and retains their dimensions to stabilize layout. A missing or unreadable image can fall back to its alternative text. Each viewer, including the note dialog, has its own image budget.
+
+The worker checks raster dimensions and media type. Where canvas and bitmap support allow, it scales illustrations to a longest side of 1,920 pixels and covers to 320. Images flagged as potentially animated require conversion to a static bitmap. [The SVG renderer](../src/epub-vector.ts) draws supported shapes, paths and short text on a worker canvas. Inline SVG wrappers containing images can use local raster artwork. Publisher SVG markup never enters the live document. Complex drawings may be partial or unavailable.
 
 ## Why a bookmark survives a font change
 
-Page numbers depend on the viewport, fonts and line spacing. Folio saves a zero-based chapter index and an offset within the chapter. Text uses UTF-16 code units, the units used by DOM ranges. An image occupies one unit so a page containing only an illustration can have a bookmark.
+A reading position consists of a zero-based chapter index and an offset. Text contributes UTF-16 code units and each image contributes one unit. This lets a bookmark identify an illustration or distinguish two passages on the same page. A stored excerpt lets the sidebar list bookmarks without opening those chapters.
 
-[Pagination](../src/pagination.ts) lays out CSS columns and uses the measured column width and gap to locate a range. It keeps fractional pixels so page alignment holds through long chapters. On a page turn it finds the first offset on the new page by binary search. On resize or font load it performs the reverse lookup using the saved offset.
+[Pagination](../src/pagination.ts) maps offsets in the mounted view to DOM ranges. **Pages** measures the fractional column width and gap, including right-to-left layouts. **Continuous** measures vertical scroll distance. Both use binary search for the first offset at a new position. Resizing, loading fonts or changing layout maps the saved offset back to the new view. Book progress weights chapters equally so unopened chapters can stay compressed.
 
-[Search](../src/search.ts) reads one chapter at a time. It uses literal, case-insensitive matches and stops after 100 results. Closing the dialog, changing the query or switching books cancels the scan. The result list holds excerpts and offsets. A weak map lets chapter text go when the fragment leaves the cache and the reader. [Bookmarks](../src/sidebar.ts) store a short excerpt so opening the list never requires parsing the bookmarked chapters.
+[Reading links](../src/history.ts) use `#folio=1/<local-id>/<chapter>/<offset>`. The destination browser needs the corresponding library entry or the bundled sample. Explicit jumps create history entries. Scrolling and slider changes update the current entry after a short delay. A reload resumes stored state when the fragment matches the reader's history state.
+
+[Search](../src/search.ts) scans chapters in reading order and stops at 100 matches. The query is literal and case-insensitive, with flexible whitespace. [The text index](../src/text-index.ts) inserts spaces where needed at block boundaries and line breaks. It records those extra spaces separately so matches map back to the original offsets. A weak map ties each index to its source fragment. Search counts unreadable chapters and cancels when the query changes, the dialog closes or the book changes.
 
 ## Storage and recovery
 
-| Data | Location | Behavior |
-| --- | --- | --- |
-| Book metadata and cover | IndexedDB, `folio` → `books` | Opening the library reads the catalog without fetching every EPUB. |
-| Original file bytes | IndexedDB, `folio` → `files` | A manifest points to independent 4 MiB chunks. Earlier library entries can still contain a single file. |
-| Current book and appearance | localStorage, `folio.v1.current` and `folio.v1.appearance` | Invalid settings fall back to the reader defaults. |
-| Position and bookmarks | localStorage, `folio.v1.<book-id>` | Each bookmark is validated separately so one damaged record does not discard the rest. |
+Folio opens an [IndexedDB database](../src/database.ts) named `folio`. Its normal schema version is 2. Version 3 repairs missing stores in an incomplete version 2 database. The reading record has its own schema and renderer versions.
 
-[Storage](../src/storage.ts) gives the bundled edition its own key. When replacing the text with a different edition, change that key to avoid applying offsets to unrelated passages.
+| Location | Purpose |
+| --- | --- |
+| IndexedDB `books`, `covers` | Catalog metadata and separate thumbnail blobs. The [shelf](../src/shelf.ts) filters and sorts metadata, displays 24 entries per page and loads visible thumbnails on demand. |
+| IndexedDB `files` | Original EPUB bytes in 4 MiB chunks, pending save markers and published file manifests. Older single-blob entries remain readable. |
+| IndexedDB `settings` | Current book ID and deletion generations used to reject stale writes. |
+| IndexedDB `reading`, `recovery` | Current positions, bookmarks and recent write receipts. Recovery retains incompatible or oversized records for export. |
+| localStorage `folio.v1.appearance` | Validated reading preferences. Older `folio.v1.current` and per-book records are migration inputs. |
+| sessionStorage `folio.v2.pending.<id>` | Unacknowledged edits in this tab, when available, for recovery after a reload. |
 
-For a first import Folio hashes the ZIP directory with SHA-256 to find potential duplicates. When a candidate exists, it compares the files in 1 MiB blocks before reusing a saved key. This also handles renamed books. Older entries used a hash of the whole publication. Their title and author identify possible matches for the same byte comparison, so old bookmarks and reading positions keep their existing keys.
+### How Folio recognizes a book
 
-The first readable chapter appears while IndexedDB saves the file. Each 4 MiB chunk is committed before the next one is read. A new copy becomes visible in a single transaction that publishes its manifest and catalog entry. Reopening it combines the stored blob handles into a seekable file. This preserves the browser copy even if you move or remove the original.
+[The catalog](../src/catalog.ts) uses a SHA-256 digest of the ZIP directory to find candidate files. A title and author match can identify older entries with whole-file IDs. To recognize an exact duplicate, Folio compares the two files in 1 MiB blocks. If a different file already owns the proposed ID, Folio generates a fresh ID. The sample has a dedicated key that must change if its edition changes.
 
-The browser needs space for the entire original EPUB. If IndexedDB rejects a write, Folio can still display the imported book for this session. A notice explains how to keep it. A failed parse leaves the current book open. Storage availability depends on the browser and the location from which Folio runs. Use a consistent URL for a hosted copy and keep backups of the original books.
+Recompressing a book can change the directory digest. For eligible books with a package identifier, the worker derives another digest from that identifier and the ordered spine paths, uncompressed sizes and CRCs. [Edition matching](../src/edition.ts) requires one saved candidate with matching metadata and no conflicting progress for the incoming ID. If the reader chooses the saved copy, Folio compares chapter paths and rendered fragments in sequence before reopening it. This extra pass can read every chapter of both books. A failed comparison keeps the copies separate.
+
+### How writes survive interruptions
+
+A new book becomes readable while the catalog saves one chunk per transaction. A final transaction publishes the manifest, catalog entry, optional cover and current book ID together. Reopening checks chunk order and sizes before assembling a seekable file. Failed saves attempt to remove their batch. A later import can reclaim unpublished batches idle for over 24 hours.
+
+[Reading state](../src/storage.ts) migrates on access. The current record uses schema 2 and renderer 2. The worker flags changes such as non-linear spine items, repeated files and section splits that can invalidate older chapter numbers. Incompatible records go to recovery. Folio validates chapter numbers and checks offsets against chapter content as it opens. Each book supports up to 1,000 distinct bookmarks.
+
+Each write applies pending position and bookmark edits to the latest committed record. The last 32 batch receipts help prevent duplicate replay after a reload. A deletion generation prevents an older tab from writing back a removed book. Where available, `BroadcastChannel` signals bookmark changes and removals to other tabs.
+
+A failed save can leave the book readable only in the current session. [Storage reporting](../src/usage.ts) shows the browser's site usage estimate and requests persistence after a successful new save when supported. Browser storage can still be lost. Keep the original EPUBs separately.
+
+### What a backup restores
+
+[Backup](../src/backup.ts) exports a plain JSON file containing metadata, reading data, recovery text and preferences. Keep it private. EPUB bytes and covers stay out of the file. The format accepts up to 8 MiB, 10,000 titles and 30,000 bookmarks overall. If database access fails, the export warns about its limited coverage.
+
+After validation and confirmation, one database transaction adds missing records and merges bookmarks by chapter and offset. Existing positions take precedence. Preferences apply separately only if local settings are missing or invalid. Restored titles without files appear as detached entries. Reopening the original EPUB reconnects an entry with a matching directory fingerprint, title and author. There are no stored bytes to compare in this case.
 
 ## Import limits
 
-EPUB files are untrusted input. Each import runs in a disposable Web Worker. The worker keeps decompression and XML parsing away from the interface and lets Folio cancel the job. A worker shares the browser’s security context, so the parser and renderer must still validate their inputs.
+EPUB files are untrusted input. A worker isolates expensive parsing from the interface but shares the browser's security context. [Shared limits](../src/epub-limits.ts) and [archive checks](../src/epub-archive.ts) apply to individual operations. The reader has no single cutoff for total EPUB bytes or total expanded size. Browser memory, storage space and processing time still constrain a book.
 
 | Resource | Limit |
 | --- | --- |
-| ZIP directory and other individual ZIP metadata reads | 4 MiB |
-| ZIP entries and rendered chapters | 8,192 each |
-| Extracted entry | At most 200× expansion. Compressed bytes cannot exceed the entry’s output budget by more than 1 MiB. |
-| XML documents, including XHTML | 4 MiB each |
-| Parsed XML | 100,000 text and element nodes per document, 96 levels deep, 64 attributes per element |
-| Embedded raster image | 16 MiB, 24 million pixels, at most 16,384 pixels per side |
-| Worker operation | 30 seconds per request |
+| ZIP central directory and each archive range read | 4 MiB each |
+| Archive paths and references | 2,048 UTF-16 units per path and 4,096 per link |
+| ZIP entries, manifest items, spine references, navigation links and rendered chapters | 8,192 per category |
+| Entry extraction | Expansion up to 2,048× for XML, including SVG, or 200× for other reads. Compressed bytes may exceed the output budget by at most 1 MiB. |
+| XML documents | 4 MiB each, reduced to 512 KiB for standalone SVG |
+| XML work per document | One unit per element, attribute, text or CDATA event. Chapter 100,000, package 80,000, navigation 50,000, control file 20,000, standalone SVG 4,096. |
+| XML structure | 96 levels, 64 attributes per element and 32,768 attributes per document. Names can use 256 UTF-16 units and attribute values 65,536. |
+| Catalog labels | Up to 512 UTF-16 units per label and 16 creators per publication |
+| Raster image | 16 MiB, 24 million pixels and 16,384 pixels per side |
+| SVG drawing | 256 elements and 32,768 UTF-16 units across attribute values per drawing. Output up to 1,024 pixels per side. Up to 512 inline SVGs collected per XHTML body. |
+| Chapter or note fragment | 200,000 visited nodes, including up to 2,048 image nodes. Rendering checks a 30-second deadline when it yields. |
+| Visible illustrations per observer | 16 active slots, 24 MiB of retained blobs and 24 million retained pixels |
+| Worker operation | 30 seconds per dispatched request |
 
-There is no aggregate file-size or unpacked-size cutoff. Check the [progressive loading tests](../tests/progressive.spec.ts) for the large-file fixture and the [rendering tests](../tests/epub.spec.ts) for image eviction.
-
-See [shared limits](../src/epub-limits.ts) and the [archive reader](../src/epub-archive.ts) before changing these values. They constrain individual inputs and operations. Total memory use also depends on the browser, decoded images and the size of the document tree.
-
-Folio ignores publisher scripts, forms, stylesheets and remote images. It rejects encrypted reading documents. The browser still decodes supported local images. A malformed or highly illustrated book can fail to open even when its compressed file is small.
+The [progressive loading tests](../tests/progressive.spec.ts) exercise large files. Separate tests cover [XML budgets](../tests/import-limits.spec.ts), [image handling](../tests/resources.spec.ts) and [static SVG](../tests/static-svg.spec.ts).
 
 ## Packaging
 
-[Vite](../vite.config.ts) bundles the scripts, worker, styles, fonts, artwork and sample novel. [The final build step](../scripts/seal.mjs) adds the license notices and a Content Security Policy with hashes of the inline scripts. Rebuild from source after changing the code. Editing the finished scripts directly invalidates those hashes.
+[Vite](../vite.config.ts) bundles the scripts, worker, styles, fonts, artwork and sample novel. [The final build step](../scripts/seal.mjs) adds license notices and build metadata. [Distribution checks](../scripts/distribution.mjs) parse the finished HTML and verify its embedded Content Security Policy against the inline script hashes. Editing those scripts directly invalidates the hashes.
 
-The development server has a different loading path. The [offline tests](../tests/offline.spec.ts) open the production file directly, exercise an import with networking disabled and verify that the build contains just one HTML file.
+The development server has a different loading path. [Offline tests](../tests/offline.spec.ts) open the production file directly, exercise an import with networking disabled and verify that the build contains just one HTML file.
