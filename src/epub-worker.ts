@@ -278,6 +278,14 @@ function vectorTitle(node: XmlNode) {
   return ''
 }
 
+// Only plain spacing can be collapsed without losing text, anchors or labels.
+function spacer(node: XmlNode) {
+  if (!['br', 'p', 'div'].includes(node.tag) || Object.keys(node.attrs).length) return false
+  const child = node.children[0]
+  return !node.children.length || (node.children.length === 1 && child !== undefined && typeof child !== 'string'
+    && child.tag === 'br' && !child.children.length && !Object.keys(child.attrs).length)
+}
+
 // Retain only validated semantics. Details are always expanded, so hidden
 // descendants cannot be indexed without being readable on the page.
 function content(node: XmlNode, path: string, localImage: (key: string) => boolean,
@@ -329,14 +337,25 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
     }
   }
   const inSvg = graphic || tag === 'svg'
+  let blanks = 0
+  function finishSpacing() {
+    // Keep ordinary layout intact. Reduce very long runs to a visible break.
+    if (blanks > 64) children.length -= blanks - 4
+    blanks = 0
+  }
   for (const child of node.children) {
     if (typeof child === 'string') {
+      finishSpacing()
       if (!inSvg) children.push(child)
     } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
       if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
-      children.push(content(child, path, localImage, vectors, inSvg))
+      const item = content(child, path, localImage, vectors, inSvg)
+      if (spacer(item)) blanks++
+      else finishSpacing()
+      children.push(item)
     }
   }
+  finishSpacing()
   return { tag, attrs, children }
 }
 
