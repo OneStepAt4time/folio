@@ -104,7 +104,9 @@ for (const parent of [origin, 'https://separate.test']) {
     // The control retains the reader's embedded meta CSP and all unrelated headers.
     await expect(page.frameLocator('[title=control]').getByRole('heading', { name: 'Mr. Phileas Fogg' })).toBeVisible()
     expect(served.sort()).toEqual(variants.sort())
-    const frames = page.frames().map(frame => frame.url())
+    // The control may already have written the current reading position.
+    // Compare document URLs so hashes cannot mask a loaded blocked page.
+    const frames = page.frames().map(frame => frame.url().split('#')[0])
     expect(frames).toContain(origin + '/control')
     for (const blocked of ['csp', 'xfo', 'both']) expect(frames).not.toContain(origin + '/' + blocked)
   })
