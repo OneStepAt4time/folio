@@ -1,7 +1,7 @@
 import { indexChapter } from './chapter-view'
 import { EpubSession } from './epub-session'
 import type { XmlNode } from './epub-archive'
-import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES } from './epub-limits'
+import { MAX_CHAPTERS, MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, validCreators } from './epub-limits'
 import type { Catalog, ChapterData, PublicationMetadata } from './epub-worker'
 
 export interface Illustration { blob: Blob; pixels: number }
@@ -41,8 +41,7 @@ function isCatalog(value: unknown): value is Catalog {
   return !!value && typeof value === 'object'
     && 'title' in value && typeof value.title === 'string' && value.title.length <= 512
     && 'author' in value && typeof value.author === 'string' && value.author.length <= 512
-    && (!('creators' in value) || (Array.isArray(value.creators) && value.creators.length <= 16
-      && value.creators.every((name: unknown) => typeof name === 'string' && name.length <= 512)))
+    && (!('creators' in value) || validCreators(value.creators))
     && (!('language' in value) || (typeof value.language === 'string' && value.language.length <= 64))
     && (!('subtitle' in value) || (typeof value.subtitle === 'string' && value.subtitle.length <= 512))
     && (!('series' in value) || (typeof value.series === 'string' && value.series.length <= 512))

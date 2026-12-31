@@ -25,6 +25,8 @@ function choose(entry: Entry, signal: AbortSignal) {
 function matches(entry: Entry, book: ImportedBook) {
   return entry.identifier === book.identifier && entry.edition === book.edition
     && entry.title === book.title && entry.author === book.author
+    && (!entry.creators || (entry.creators.length === book.creators?.length
+      && entry.creators.every((name, i) => name === book.creators?.[i])))
     && entry.language === book.language && entry.subtitle === book.subtitle
     && entry.series === book.series && entry.sequence === book.sequence
 }
