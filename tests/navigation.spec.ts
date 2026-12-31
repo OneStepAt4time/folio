@@ -100,6 +100,20 @@ test('one wheel page unit advances a page', async ({ page }) => {
   await expect(page.getByRole('slider')).toHaveValue('2')
 })
 
+test('horizontal wheel turns do not also scroll natively or block zoom and continuous reading', async ({ page }) => {
+  const allowsPan = (ctrlKey = false) => page.getByRole('article').evaluate((node, zoom) => {
+    const wheel = new WheelEvent('wheel', { deltaX: 800, bubbles: true, cancelable: true, ctrlKey: zoom })
+    return node.dispatchEvent(wheel)
+  }, ctrlKey)
+  expect(await allowsPan()).toBe(false)
+  await expect(page.getByRole('slider')).toHaveValue('2')
+  expect(await allowsPan(true)).toBe(true)
+  await page.getByRole('button', { name: /Reading settings/ }).click()
+  await page.getByRole('combobox', { name: 'Reading mode' }).selectOption({ label: 'Continuous' })
+  await page.keyboard.press('Escape')
+  expect(await allowsPan()).toBe(true)
+})
+
 test('a cancelled swipe or pinch clears touch state before the next gesture', async ({ page }) => {
   // Synthetic touch lists also exercise the cancellation path in desktop
   // engines where Playwright does not expose a native swipe.

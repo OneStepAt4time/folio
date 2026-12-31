@@ -51,11 +51,12 @@ test('in visual pagination, focusing a link on another page reveals it and annou
   await expect(page.getByRole('slider')).toHaveValue('1')
 })
 
-
 test('external scrolling and find-like jumps reconcile the visible page, slider and saved place', async ({ page }) => {
   await page.goto('./index.html')
   await page.evaluate(() => document.fonts.ready)
   const viewport = page.locator('#viewport')
+  // Chromium Find skips overflow:hidden even though scrollIntoView still works.
+  await expect(viewport).toHaveCSS('overflow-x', 'auto')
   const last = page.getByRole('article').getByRole('paragraph').last()
   const progress = page.getByRole('slider')
   const mark = page.getByRole('button', { name: 'Bookmark this position' })

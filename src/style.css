@@ -303,7 +303,9 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
 #stage:has(#content[dir="rtl"]) { direction: rtl }
 #stage:has(#content[dir="rtl"]) .turn svg { transform: scaleX(-1) }
 #viewport {
-  overflow: hidden;
+  /* Let Chromium's Find scroll to a match in another column. */
+  overflow: auto hidden;
+  overscroll-behavior: contain;
   width: 100%;
   height: 100%;
   touch-action: pan-y pinch-zoom;
@@ -320,9 +322,9 @@ body:has(#settings:popover-open) #appearance { color: var(--accent); background:
   widows: 2;
 }
 #viewport:has(> [dir="rtl"]) { direction: rtl }
+#reader[data-layout="pages"] #viewport { scrollbar-width: none }
 #reader[data-layout="scroll"] #viewport {
   overflow: hidden auto;
-  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   touch-action: auto;
   overflow-anchor: none;

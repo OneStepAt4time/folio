@@ -63,7 +63,11 @@ export function initNavigation(turn: Turn, turnTo: (page: number, transient?: bo
   let lastWheel = 0
   let wheelDistance = 0
   viewport.addEventListener('wheel', event => {
-    if (event.ctrlKey || event.metaKey || !canPage(event)) return
+    if (event.ctrlKey || event.metaKey || reader.dataset.layout !== 'pages') return
+    const allowed = canPage(event)
+    // Keep the native pan from moving the columns a second time.
+    if (event.deltaX || event.shiftKey) event.preventDefault()
+    if (!allowed) return
     if (event.timeStamp - lastWheel > 180) wheelDistance = 0
     lastWheel = event.timeStamp
     if (Math.abs(wheelDistance) >= 48) return
@@ -72,5 +76,5 @@ export function initNavigation(turn: Turn, turnTo: (page: number, transient?: bo
     const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY)
     wheelDistance += scale * (horizontal ? event.deltaX * (rtl() ? -1 : 1) : event.deltaY)
     if (Math.abs(wheelDistance) >= 48) turn(wheelDistance > 0 ? 1 : -1)
-  }, { passive: true })
+  }, { passive: false })
 }
