@@ -38,9 +38,9 @@
     </div>
     <div class="tools">
       <button id="library" aria-label="Library" data-icon="LibraryBig"><span>Library</span></button>
-      <button id="search" aria-label="Search book" data-icon="Search"></button>
+      <button id="search" aria-label="Search book" data-icon="Search" disabled></button>
       <button id="appearance" aria-label="Aa — Reading settings" popovertarget="settings">Aa</button>
-      <button id="bookmark" aria-label="Bookmark this position" aria-describedby="mark-help" aria-pressed="false" data-icon="Bookmark"></button>
+      <button id="bookmark" aria-label="Bookmark this position" aria-describedby="mark-help" aria-pressed="false" data-icon="Bookmark" disabled></button>
       <button id="expand" aria-label="Enter full screen" data-icon="Maximize"></button>
       <span class="divider"></span>
       <button id="open" class="primary" data-icon="Plus" aria-label="Open EPUB"><span>Open EPUB</span></button>
@@ -66,16 +66,16 @@
   <main id="reader" tabindex="-1" aria-label="Reader" aria-describedby="mode-help">
     <h1 id="reader-title"></h1>
     <div id="stage">
-      <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft"></button>
+      <button id="prev" class="turn" aria-label="Previous page" data-icon="ChevronLeft" disabled></button>
       <div id="viewport" tabindex="0" role="region" aria-labelledby="chapter-count"><article id="content"></article></div>
-      <button id="next" class="turn" aria-label="Next page" data-icon="ChevronRight"></button>
+      <button id="next" class="turn" aria-label="Next page" data-icon="ChevronRight" disabled></button>
     </div>
     <footer>
       <span>
         <span id="chapter-count"></span>
         <span id="book-progress" title="Estimated progress, with equal weight for each chapter"></span>
       </span>
-      <input id="progress" type="range" min="1" max="1" value="1" aria-label="Page in chapter">
+      <input id="progress" type="range" min="1" max="1" value="1" aria-label="Page in chapter" disabled>
       <span id="page-count" aria-live="polite"></span>
     </footer>
   </main>

@@ -117,7 +117,7 @@ function updatePage() {
 }
 
 function reflow() {
-  if (!viewport.clientHeight || !viewport.clientWidth) return
+  if (!source || !viewport.clientHeight || !viewport.clientWidth) return
   pages.measure()
   pages.show(pages.pageAt(state.location.offset - part.start))
   updatePage()
@@ -141,6 +141,13 @@ function mount(chapter: number, content: DocumentFragment, offset: number | 'end
   drawer.close()
   if ('highlights' in CSS) CSS.highlights.delete('found')
   stopImages?.()
+  // The library can still be restoring a book after the toolbar appears.
+  // Bind shortcuts only once an actual chapter can receive a page turn.
+  if (!source) {
+    initNavigation(turn, turnTo)
+    el('bookmark', HTMLButtonElement).disabled = false
+    el('search', HTMLButtonElement).disabled = false
+  }
   source = content
   if (offset !== 'end' && (offset || state.marks.some(mark => mark.chapter === chapter))) {
     offset = validateChapter(id, chapter, lengthOf(content), offset)
@@ -268,7 +275,6 @@ el('skip').onclick = event => {
   event.preventDefault()
   reader.focus({ preventScroll: true })
 }
-initNavigation(turn, turnTo)
 initTabs(renderMarks)
 el('bookmark').onclick = () => toggleMark(currentMark())
 article.onclick = event => {
