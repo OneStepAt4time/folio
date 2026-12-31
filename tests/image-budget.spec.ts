@@ -36,7 +36,7 @@ test('many simultaneous illustrations stay inside the aggregate pixel limit', as
 test('GIF input is converted to a still before it reaches the page', async ({ page }) => {
   await page.goto('./index.html')
   await page.evaluate(() => {
-    const create = URL.createObjectURL
+    const create = URL.createObjectURL.bind(URL)
     URL.createObjectURL = source => {
       if (source instanceof Blob && source.type.startsWith('image/')) document.body.dataset.format = source.type
       return create(source)

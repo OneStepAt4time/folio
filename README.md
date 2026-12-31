@@ -51,6 +51,7 @@ Reading links contain a local identifier and position. They cannot transfer a bo
 
 **Keep the original EPUBs.** Books and reading data belong to the browser profile and location used to open Folio. Moving the HTML, using a private window, clearing site data or running short of space may leave your library unavailable. The Library panel reports storage estimates and persistence when the browser provides them.
 
+- **Find a book** by title, creator, language, identifier or series. Choose **Book details** to inspect the full metadata. Sorting by series puts numbered volumes in numeric order.
 - **Back up** with **Library → Storage and backup → Export backup**. The JSON file contains titles, preferences, bookmarks and positions. Store it privately alongside your original EPUBs.
 - **Restore** with **Import backup**. Review the summary and choose **Merge backup**. Existing positions take priority and duplicate marks are skipped. Reopen the original EPUBs to reconnect their data.
 - **Remove** a book to delete its saved browser copy and reading history. The original EPUB on disk stays intact.

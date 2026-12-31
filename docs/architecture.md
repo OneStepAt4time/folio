@@ -54,6 +54,8 @@ Folio opens an [IndexedDB database](../src/database.ts) named `folio`. Its norma
 
 [The catalog](../src/catalog.ts) uses a SHA-256 digest of the ZIP directory to find candidate files. A title and author match can identify older entries with whole-file IDs. To recognize an exact duplicate, Folio compares the two files in 1 MiB blocks. If a different file already owns the proposed ID, Folio generates a fresh ID. The sample has a dedicated key that must change if its edition changes.
 
+The shelf previews long labels and offers full details. A publication retains up to 16 creators. Series sort uses numeric order, including zero and fractional volumes, followed by unnumbered titles in that series. Books without a series follow the named series. Older records with a single author field remain readable and can acquire creator details on reopening.
+
 Recompressing a book can change the directory digest. For eligible books with a package identifier, the worker derives another digest from that identifier and the ordered spine paths, uncompressed sizes and CRCs. [Edition matching](../src/edition.ts) requires one saved candidate with matching metadata and no conflicting progress for the incoming ID. If the reader chooses the saved copy, Folio compares chapter paths and rendered fragments in sequence before reopening it. This extra pass can read every chapter of both books. A failed comparison keeps the copies separate.
 
 ### How writes survive interruptions
