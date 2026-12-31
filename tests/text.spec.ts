@@ -49,3 +49,37 @@ test('replacing a rare search in a dense chapter leaves only the current result'
   await page.reload()
   await expect(page.getByText('Final observation', { exact: true })).toBeInViewport()
 })
+
+test('a large single text node is scanned off-thread and can be superseded after dispatch', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      private scanning = false
+      override postMessage(value: unknown, transfer: Transferable[] | StructuredSerializeOptions = []) {
+        if (Array.isArray(transfer)) super.postMessage(value, transfer)
+        else super.postMessage(value, transfer)
+        if (!value || typeof value !== 'object' || !('term' in value) || value.term !== 'Obsolete') return
+        this.scanning = true
+        const input = document.querySelector<HTMLInputElement>('#query')
+        if (input) {
+          input.value = 'Last port'
+          input.dispatchEvent(new Event('input'))
+        }
+      }
+      override terminate() {
+        if (this.scanning) document.body.dataset.cancelScan = 'yes'
+        super.terminate()
+      }
+    }
+  })
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await withText('<p>Obsolete ' + 'Calm sea. '.repeat(60_000) + 'Last port</p>'))
+  await expect(page.locator('#content p').first()).toContainText('Obsolete')
+  await page.locator('#search').click()
+  await page.locator('#query').fill('Obsolete')
+  await expect(page.locator('body')).toHaveAttribute('data-cancel-scan', 'yes')
+  await expect(page.locator('#results button')).toHaveCount(1)
+  await expect(page.locator('#results mark')).toHaveText('Last port')
+  await page.locator('#results button').click()
+  await expect(page.locator('#content p')).toContainText('Last port')
+  await expect(page.locator('#chapter-count')).toHaveText(/Part (\d+)\/\1$/)
+})
