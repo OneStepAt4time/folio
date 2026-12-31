@@ -389,3 +389,15 @@ footer {
   background: var(--brand);
 }
 #progress::-moz-range-thumb { background: var(--brand); border: none }
+
+/* On narrow screens the book title lives in a closed drawer. */
+#reader-title {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (min-width: 861px) {
+  body:not(.collapsed) #reader-title { display: none }
+}

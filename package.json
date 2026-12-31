@@ -1,5 +1,9 @@
 {
   "name": "folio-epub",
+  "version": "1.0.0",
+  "engines": { "node": ">=24" },
+  "repository": { "type": "git", "url": "git+https://github.com/OneStepAt4time/folio.git" },
+  "homepage": "https://github.com/OneStepAt4time/folio",
   "description": "An offline EPUB reader in a single HTML file.",
   "license": "MIT",
   "private": true,
@@ -7,6 +11,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "preview": "vite preview --host 127.0.0.1",
+    "prebuild": "node scripts/runtime.mjs",
+    "check:package": "node --test scripts/distribution.test.mjs",
     "build": "tsc --noEmit && vite build && node scripts/seal.mjs",
     "lint": "eslint src tests *.config.ts scripts eslint.config.js",
     "screenshots": "npm run build && node scripts/screenshots.mjs",
@@ -24,7 +30,9 @@
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.66.1",
     "@types/node": "^24.0.0",
+    "axe-core": "4.14.1",
     "eslint": "10.17.0",
+    "parse5": "8.1.1",
     "rollup": "^4.59.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.79.0",

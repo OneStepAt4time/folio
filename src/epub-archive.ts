@@ -1,7 +1,10 @@
-import { BlobReader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
+import { Reader, ZipReader, type FileEntry } from '@zip.js/zip.js/lib/zip-core-native.js'
 import { imageDimensionsFromData } from 'image-dimensions'
 import { SaxesParser } from 'saxes'
 import { MAX_IMAGE_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, MiB } from './epub-limits'
+
+// This entry point runs in a dedicated worker. The project also uses DOM types.
+declare function postMessage(value: unknown, transfer: Transferable[]): void
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const INVALID_EPUB = 'Invalid EPUB. Choose another file.'
@@ -105,19 +108,47 @@ function xml(bytes: Uint8Array, budget: { nodes: number }): XmlNode {
 
 // zip.js reads directory metadata before yielding entries. Bound these reads
 // at the source, including ZIP64 fields, before allocating a directory buffer.
-class ArchiveReader extends BlobReader {
-  override readUint8Array(offset: number, length: number) {
+class ArchiveReader extends Reader<File> {
+  private relay = false
+
+  constructor(private file: File) {
+    super(file)
+    this.size = file.size
+  }
+
+  override async readUint8Array(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
     checkSize(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length)
       && length >= 0 && length <= 4 * MiB && offset <= this.size - length)
-    return super.readUint8Array(offset, length)
+    if (!this.relay) {
+      try {
+        return new Uint8Array(await this.file.slice(offset, offset + length).arrayBuffer())
+      } catch (error) {
+        // Some WebKit file origins cannot dereference a File cloned into a
+        // blob worker. Let its owner read just this range on our behalf.
+        if (!(error instanceof DOMException) || error.name !== 'NotReadableError') throw error
+        this.relay = true
+      }
+    }
+    const { port1, port2 } = new MessageChannel()
+    try {
+      const bytes = await new Promise<unknown>(resolve => {
+        port1.onmessage = ({ data }: MessageEvent<unknown>) => resolve(data)
+        postMessage({ offset, length }, [port2])
+      })
+      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== length) invalid()
+      return new Uint8Array(bytes)
+    } finally {
+      port1.close()
+    }
   }
 }
 
 /** Keep seekable entry handles for the lifetime of the book's worker. */
 export async function openArchive(file: File) {
-  const magic = new DataView(await file.slice(0, 4).arrayBuffer())
+  const reader = new ArchiveReader(file)
+  const magic = new DataView((await reader.readUint8Array(0, 4)).buffer)
   if (magic.byteLength !== 4 || magic.getUint32(0) !== 0x504b0304) invalid()
-  const zip = new ZipReader(new ArchiveReader(file), {
+  const zip = new ZipReader(reader, {
     useWebWorkers: false, checkCrc32: true, checkOverlappingEntry: true, strictness: 'strict',
   })
   try {
@@ -140,7 +171,7 @@ export async function openArchive(file: File) {
     checkSize(directoryLength <= 4 * MiB && directoryOffset <= file.size - directoryLength)
     // The directory includes entry names, sizes and checksums. Its digest is
     // a lookup hint only. The library checks duplicates against the saved file.
-    const directory = await file.slice(directoryOffset, directoryOffset + directoryLength).arrayBuffer()
+    const directory = await reader.readUint8Array(directoryOffset, directoryLength)
     const digest = await crypto.subtle.digest('SHA-256', directory)
     const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
     const archive = new Archive(files, fingerprint)
