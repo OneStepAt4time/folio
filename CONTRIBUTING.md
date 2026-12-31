@@ -23,6 +23,8 @@ npm test
 
 The test command runs the TypeScript checks, builds the single HTML file and launches Playwright against that file. To use an installed copy of Microsoft Edge, set the environment variable `PLAYWRIGHT_CHANNEL` to `msedge` before running the tests.
 
+Node tests check the runtime requirement, sealed HTML policy and packaging failures. Parser tests exercise archive limits and response handling directly. Browser checks cover first read, offline import, chapter navigation, appearance, keyboard and touch interaction, library recovery, backup and search. Run the tests on synthetic data and inspect the actual release file before publishing.
+
 The suite uses a real browser because text layout, worker startup, storage and offline loading all depend on the browser environment. The tests generate small EPUBs in memory. Each test gets a fresh browser context so bookmarks and preferences cannot leak between cases.
 
 | Command | Purpose |
@@ -45,11 +47,13 @@ On Windows use `$env:FOLIO_MATRIX = '1'` in PowerShell before starting Playwrigh
 
 The bundle test measures the HTML after sealing. Its 1,100,000-byte budget leaves about 10% above the original progressive reader for accessibility and library features. Review changes to the budget separately from code growth. The UI tests also run axe and compare theme screenshots on Linux with Playwright's pinned Chromium. Inspect differences before intentionally updating a baseline with `--update-snapshots`. Use the failure artifact and `npx playwright show-trace path/to/trace.zip` to investigate. Never attach a trace of a personal book.
 
+After building, run `node scripts/social.mjs` to capture a 1280 × 640 social preview using the bundled book. Run `node scripts/screenshots.mjs` for the two README images. Review the results at both desktop and thumbnail sizes.
+
 Read [How Folio works](docs/architecture.md) if you are changing the parser, navigation, storage or packaging.
 
 ## Report a problem
 
-Include the browser and operating system, how you opened Folio, the smallest steps that reproduce the problem, and what you expected to see. For layout issues, include the viewport width, font and text size.
+Include the version and build from **Aa → About Folio**, the browser and operating system, how you opened Folio, the smallest steps that reproduce the problem, and what you expected to see. For layout issues, include the viewport width, font and text size.
 
 Keep personal books, reading history and browser traces private. For EPUB issues, start with the [synthetic test book](tests/fixtures.ts) and adapt only the markup needed to reproduce the issue.
 
