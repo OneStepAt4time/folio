@@ -1,5 +1,5 @@
 import type { Book } from './epub'
-import chapters from './verne.json'
+import chapters from 'virtual:sample'
 import skyline from './london.webp'
 import { textElement } from './ui'
 
@@ -14,11 +14,18 @@ export function example(): Book {
     title: 'Around the World in Eighty Days',
     author: 'Jules Verne',
     chapters: chapters.map(({ title }, index) => ({ title, path: String(index) })),
-    read(index, signal) {
+    async read(index, signal) {
       signal?.throwIfAborted()
       const chapter = chapters[index]
-      if (!chapter) return Promise.reject(new Error('This chapter is unavailable.'))
-      const { title, paragraphs } = chapter
+      if (!chapter) throw new Error('This chapter is unavailable.')
+      const { title, gzip } = chapter
+      const bytes = Uint8Array.from(atob(gzip), char => char.charCodeAt(0))
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'), signal ? { signal } : {})
+      const paragraphs: unknown = await new Response(stream).json()
+      signal?.throwIfAborted()
+      if (!Array.isArray(paragraphs) || !paragraphs.every(p => typeof p === 'string')) {
+        throw new Error('Invalid sample chapter.')
+      }
       const content = document.createDocumentFragment()
       const header = document.createElement('header')
       header.append(textElement('span', `Chapter ${roman(index + 1)}`), ' ', textElement('h2', title))
@@ -30,7 +37,7 @@ export function example(): Book {
       }
       content.append(header)
       for (const p of paragraphs) content.append(' ', textElement('p', p))
-      return Promise.resolve(content)
+      return content
     },
   }
 }

@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { appendFile, readFile, stat, writeFile } from 'node:fs/promises'
+import budget from './budget.json' with { type: 'json' }
 import { seal } from './distribution.mjs'
 import metadata from '../package.json' with { type: 'json' }
 
@@ -25,3 +26,10 @@ async function credits() {
 const path = 'dist/index.html'
 const html = await readFile(path, 'utf8')
 await writeFile(path, seal(html, await credits(), metadata.version))
+
+const { size } = await stat(path)
+const remaining = budget.bytes - size
+const margin = (100 * remaining / budget.bytes).toFixed(2)
+const summary = `Sealed HTML uses ${size} of ${budget.bytes} bytes. Headroom is ${remaining} bytes (${margin}%).\n`
+process.stdout.write(summary)
+if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary)
