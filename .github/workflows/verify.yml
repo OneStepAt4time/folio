@@ -29,9 +29,13 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm ci --ignore-scripts
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run check:package
       - run: npm run build
+      - name: Record the sealed file digest
+        run: sha256sum dist/index.html
       - run: npx --no-install playwright install --with-deps chromium firefox webkit
       - name: Test the sealed HTML in each browser
         run: npx --no-install playwright test --workers=2 --reporter=list
