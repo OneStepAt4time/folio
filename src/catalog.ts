@@ -49,10 +49,13 @@ async function reclaimInterruptedSaves() {
   })
 }
 
+interface SavedCopy { batch: string; previous?: Entry }
+
 export async function putBook(entry: Entry, file: File, epoch: number, signal: AbortSignal,
   progress: (percent: number) => void, cover?: Blob) {
   const { id } = entry
   const batch = crypto.randomUUID()
+  const saved: SavedCopy = { batch }
   const pending = ['pending', id, batch]
   await reclaimInterruptedSaves()
   try {
@@ -75,6 +78,11 @@ export async function putBook(entry: Entry, file: File, epoch: number, signal: A
           // book just because its ZIP directory fingerprint is the same.
           throw new DOMException('Already saved', 'ConstraintError')
         }
+        // The metadata can predate the file when restoring from a backup.
+        // Capture it in the same transaction that publishes the replacement.
+        q.get('books', id, previous => {
+          if (isEntry(id, previous) && previous.detached) saved.previous = previous
+        })
         const now = Date.now()
         q.store('books').put({ ...entry, opened: now, added: now }, id)
         if (cover) q.store('covers').put(cover, id)
@@ -90,7 +98,7 @@ export async function putBook(entry: Entry, file: File, epoch: number, signal: A
     throw error
   }
   clearLegacyCurrent()
-  return batch
+  return saved
 }
 
 function isManifest(value: unknown): value is { batch: string; size: number } {
@@ -123,11 +131,11 @@ export async function repairCurrent(id: string) {
   if (legacy('current') === id) remember('current', null)
 }
 
-export async function deleteBook(id: string, onlyBatch?: string, damaged = false) {
+export async function deleteBook(id: string, undo?: SavedCopy, damaged = false) {
   let epoch = 0
   await transaction('readwrite', q => {
     q.get('files', id, value => {
-      if (onlyBatch && (!isManifest(value) || value.batch !== onlyBatch)) return
+      if (undo && (!isManifest(value) || value.batch !== undo.batch)) return
       if (damaged) q.get('books', id, entry => {
         if (isEntry(id, entry) && (value !== undefined || entry.detached)) {
           throw new DOMException('Record repaired in another tab', 'InvalidStateError')
@@ -147,14 +155,25 @@ export async function deleteBook(id: string, onlyBatch?: string, damaged = false
       q.get('settings', 'current', current => {
         if ((current ?? legacy('current')) === id) q.store('settings').put(sampleId, 'current')
       })
-      for (const name of ['books', 'covers', 'files', 'reading', 'recovery'] as const) q.store(name).delete(id)
+      q.store('files').delete(id)
+      q.store('covers').delete(id)
+      if (undo?.previous) q.store('books').put(undo.previous, id)
+      else q.store('books').delete(id)
+      if (undo) {
+        // Cancel only the new copy. Other tabs can still be saving their own
+        // batches and restored positions belong to the existing library.
+        q.store('files').delete(chunkRange(id, undo.batch))
+        return
+      }
+      q.store('reading').delete(id)
+      q.store('recovery').delete(id)
       q.store('files').delete(chunkRange(id))
       q.store('files').delete(chunkRange('pending', id))
     })
   })
   if (epoch) {
     if (legacy('current') === id) remember('current', null)
-    if (legacy(id) !== null) remember(id, null)
+    if (!undo && legacy(id) !== null) remember(id, null)
     forget(id, epoch)
   }
 }

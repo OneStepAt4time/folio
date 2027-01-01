@@ -104,13 +104,13 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       temporary.set(id, entry)
       progress.textContent = 'Saving book…'
       try {
-        const batch = await putBook(entry, source, epoch, signal, percent => {
+        const copy = await putBook(entry, source, epoch, signal, percent => {
           if (!signal.aborted) progress.textContent = `Saving book… ${percent}%`
         }, book.cover)
         // A second selection can arrive after IndexedDB commits but before
         // completion is delivered. Only an explicit cancel rolls that copy back.
         if (signal.reason === cancelled) {
-          await deleteBook(id, batch)
+          await deleteBook(id, copy)
           return
         }
         activate(id)

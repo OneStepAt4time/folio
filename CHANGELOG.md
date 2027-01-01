@@ -6,6 +6,7 @@
 
 - Read chapters that start with thousands of nested empty formatting elements. Folio compacts redundant spacing while keeping text, bookmarks, links and search positions intact. Limits on XML depth and complex content still apply.
 - Opening an invalid file just as the previous book finishes saving now leaves the saved book and its position available.
+- Cancelling a restored book's import at the end of a save keeps its backup entry and bookmarks available for the next attempt.
 
 ### Improved
 
