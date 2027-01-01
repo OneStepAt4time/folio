@@ -55,7 +55,6 @@ export async function putBook(entry: Entry, file: File, epoch: number, signal: A
   const batch = crypto.randomUUID()
   const pending = ['pending', id, batch]
   await reclaimInterruptedSaves()
-  let published = false
   try {
     for (let offset = 0; offset < file.size; offset += chunkBytes) {
       signal.throwIfAborted()
@@ -83,20 +82,15 @@ export async function putBook(entry: Entry, file: File, epoch: number, signal: A
         q.store('settings').put(id, 'current')
       })
     }), signal)
-    published = true
-    if (signal.aborted) {
-      await deleteBook(id, batch)
-      signal.throwIfAborted()
-    }
-    clearLegacyCurrent()
   } catch (error) {
-    if (published) throw error
     await transaction('readwrite', q => {
       q.store('files').delete(pending)
       q.store('files').delete(chunkRange(id, batch))
     })
     throw error
   }
+  clearLegacyCurrent()
+  return batch
 }
 
 function isManifest(value: unknown): value is { batch: string; size: number } {

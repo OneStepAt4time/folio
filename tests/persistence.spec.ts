@@ -144,6 +144,54 @@ async function pauseChunk(page: Page) {
   })
 }
 
+async function interruptCommit(page: Page, action: 'cancel' | 'open') {
+  await page.evaluate(action => {
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      if (this.name === 'files' && typeof key === 'string') {
+        IDBObjectStore.prototype.put = put
+        // The manifest is durable, but the first import has not handled completion yet.
+        const tx = this.transaction
+        const finish = tx.oncomplete
+        tx.oncomplete = event => {
+          if (action === 'cancel') document.getElementById('cancel-import')?.click()
+          else {
+            const dataTransfer = new DataTransfer()
+            dataTransfer.items.add(new File(['broken'], 'broken.epub'))
+            document.dispatchEvent(new DragEvent('drop', { dataTransfer }))
+          }
+          finish?.call(tx, event)
+        }
+      }
+      return put.call(this, value, key)
+    }
+  }, action)
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+}
+
+test('a failed second import cannot undo a book that just committed', async ({ page }) => {
+  await open(page)
+  await interruptCommit(page, 'open')
+  await expect(page.locator('#notice')).toContainText('Invalid EPUB')
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  await page.getByRole('link', { name: 'Go ashore' }).click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  await page.goto('about:blank')
+  await open(page)
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+})
+
+test('explicit cancellation still rolls back the just-committed import', async ({ page }) => {
+  await open(page)
+  await interruptCommit(page, 'cancel')
+  await expect(page.locator('#import')).toBeHidden()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect.poll(() => page.workers().length).toBe(0)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect((await library(page)).getByText(imported)).toHaveCount(0)
+})
+
 test('cancelling while a chunk is being read leaves no saved copy or active worker', async ({ page }) => {
   await open(page)
   await pauseChunk(page)
