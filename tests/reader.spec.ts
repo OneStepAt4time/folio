@@ -7,6 +7,7 @@ function button(page: Page, name: string) {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
 })
 
@@ -78,6 +79,7 @@ test('bookmarks survive a reload and lead back to the marked page', async ({ pag
   await button(page, 'Next page').click()
   await page.getByRole('button', { name: 'Bookmark this position', pressed: false }).click()
   await page.getByRole('button', { name: /The Wager/ }).click()
+  await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
   await page.reload()
   await expect(page.getByText('Chapter 3 of 37')).toBeVisible()
 

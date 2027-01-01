@@ -20,13 +20,14 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
   const progress = el('import-progress')
   const panel = el('import')
   const temporary = new Map<string, Entry>()
+  const cancelled = new DOMException('Import cancelled', 'AbortError')
   let current = sampleId
   let opening: AbortController | undefined
   let target: string | undefined
   let previous = sampleId
 
-  function stop() {
-    opening?.abort()
+  function stop(reason?: DOMException) {
+    opening?.abort(reason)
     opening = undefined
     target = undefined
     panel.hidden = true
@@ -103,10 +104,15 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
       temporary.set(id, entry)
       progress.textContent = 'Saving book…'
       try {
-        await putBook(entry, source, epoch, signal, percent => {
+        const copy = await putBook(entry, source, epoch, signal, percent => {
           if (!signal.aborted) progress.textContent = `Saving book… ${percent}%`
         }, book.cover)
-        signal.throwIfAborted()
+        // A second selection can arrive after IndexedDB commits but before
+        // completion is delivered. Only an explicit cancel rolls that copy back.
+        if (signal.reason === cancelled) {
+          await deleteBook(id, copy)
+          return
+        }
         activate(id)
         temporary.delete(id)
         void storageUsage(true)
@@ -155,7 +161,7 @@ export function initLibrary(sample: Book, display: (id: string, book: Book) => v
 
   el('cancel-import').onclick = () => {
     const restore = target === current && current !== sampleId && temporary.has(current)
-    stop()
+    stop(cancelled)
     if (restore) open(previous === current ? sampleId : previous)
     else notify('Opening cancelled.')
   }

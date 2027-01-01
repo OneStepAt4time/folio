@@ -1,10 +1,24 @@
 import { stat } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import metadata from '../package.json' with { type: 'json' }
+import budget from '../scripts/budget.json' with { type: 'json' }
+import sample from '../src/verne.json' with { type: 'json' }
 
 test('the sealed file stays within its offline distribution budget', async () => {
   const html = await stat(new URL('../dist/index.html', import.meta.url))
-  expect(html.size).toBeLessThanOrEqual(1_100_000)
+  expect(html.size).toBeLessThanOrEqual(budget.bytes)
+})
+
+test('every bundled chapter preserves its original paragraphs offline', async ({ page, context }) => {
+  await context.setOffline(true)
+  await page.goto('./index.html')
+  const article = page.getByRole('article')
+  expect(sample).toHaveLength(37)
+  for (const [index, { title, paragraphs }] of sample.entries()) {
+    if (index) await page.getByRole('button').filter({ hasText: title }).click()
+    await expect(article.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    expect(await article.getByRole('paragraph').allTextContents(), title).toEqual(paragraphs)
+  }
 })
 
 test('the About dialog identifies the build and makes the licenses readable offline', async ({ page }) => {

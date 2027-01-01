@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.1](https://github.com/OneStepAt4time/folio/releases/tag/v1.0.1)
+
+### Fixed
+
+- Read chapters that start with thousands of nested empty formatting elements. Folio compacts redundant spacing while keeping text, bookmarks, links and search positions intact. Limits on XML depth and complex content still apply.
+- Opening an invalid file just as the previous book finishes saving now leaves the saved book and its position available.
+- Cancelling a restored book's import at the end of a save keeps its backup entry and bookmarks available for the next attempt.
+
+### Improved
+
+- The offline HTML is smaller. Folio unpacks the included novel one chapter at a time and keeps all 37 chapters, illustrations and fonts available offline.
+- New checks cover horizontal wheel input, keyboard navigation and scrollbar movement, including reopening at the visible passage.
+- The build reports the final HTML size, remaining budget and SHA-256 digest. The required CI check now blocks high and critical production dependency advisories.
+
+### Updating
+
+Export a reading backup from **Library → Storage and backup** and keep your original EPUBs. Replace the old HTML at the same path or HTTPS address, then open it in the same browser profile. This update keeps the existing library format.
+
 ## [1.0.0](https://github.com/OneStepAt4time/folio/releases/tag/v1.0.0)
 
 ### Added

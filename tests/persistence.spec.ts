@@ -144,6 +144,87 @@ async function pauseChunk(page: Page) {
   })
 }
 
+async function interruptCommit(page: Page, action: 'cancel' | 'open') {
+  await page.evaluate(action => {
+    const put = Reflect.get(IDBObjectStore.prototype, 'put')
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      if (this.name === 'files' && typeof key === 'string') {
+        IDBObjectStore.prototype.put = put
+        // The manifest is durable, but the first import has not handled completion yet.
+        const tx = this.transaction
+        const finish = tx.oncomplete
+        tx.oncomplete = event => {
+          if (action === 'cancel') document.getElementById('cancel-import')?.click()
+          else {
+            const dataTransfer = new DataTransfer()
+            dataTransfer.items.add(new File(['broken'], 'broken.epub'))
+            document.dispatchEvent(new DragEvent('drop', { dataTransfer }))
+          }
+          finish?.call(tx, event)
+        }
+      }
+      return put.call(this, value, key)
+    }
+  }, action)
+  await page.locator('#file').setInputFiles(await makeEpub(3))
+}
+
+test('a failed second import cannot undo a book that just committed', async ({ page }) => {
+  await open(page)
+  await interruptCommit(page, 'open')
+  await expect(page.locator('#notice')).toContainText('Invalid EPUB')
+  await expect(page.locator('#book-title')).toHaveText(imported)
+  await page.getByRole('link', { name: 'Go ashore' }).click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  await page.goto('about:blank')
+  await open(page)
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+})
+
+test('explicit cancellation still rolls back the just-committed import', async ({ page }) => {
+  await open(page)
+  await interruptCommit(page, 'cancel')
+  await expect(page.locator('#import')).toBeHidden()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect.poll(() => page.workers().length).toBe(0)
+  await page.reload()
+  await expect(page.locator('#book-title')).toHaveText(sample)
+  await expect((await library(page)).getByText(imported)).toHaveCount(0)
+})
+
+test('cancelling a reattachment preserves the restored entry and its bookmarks', async ({ page, browser }) => {
+  const book = await makeEpub(3)
+  await open(page)
+  await page.locator('#file').setInputFiles(book)
+  await page.getByRole('link', { name: 'Go ashore' }).click()
+  await expect(page.getByText('At last, dry land!')).toBeInViewport()
+  await page.locator('#bookmark').click()
+  await library(page)
+  await page.getByText('Storage and backup', { exact: true }).click()
+  const download = page.waitForEvent('download')
+  await page.locator('#backup-download').click()
+  const backup = await (await download).path()
+  const restored = await browser.newPage({ offline: true })
+  try {
+    await open(restored)
+    await library(restored)
+    await restored.getByText('Storage and backup', { exact: true }).click()
+    await restored.locator('#backup-file').setInputFiles(backup)
+    await restored.locator('#backup-confirm').click()
+    await expect(restored.locator('#books')).toContainText('Reopen original EPUB')
+    await restored.keyboard.press('Escape')
+    await interruptCommit(restored, 'cancel')
+    await expect(restored.locator('#import')).toBeHidden()
+    await expect.poll(() => restored.workers().length).toBe(0)
+    await restored.reload()
+    await expect(await library(restored)).toContainText('Reopen original EPUB')
+    await restored.keyboard.press('Escape')
+    await restored.locator('#file').setInputFiles(book)
+    await expect(restored.getByText('At last, dry land!')).toBeInViewport()
+    await expect(restored.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+  } finally { await restored.close() }
+})
+
 test('cancelling while a chunk is being read leaves no saved copy or active worker', async ({ page }) => {
   await open(page)
   await pauseChunk(page)
