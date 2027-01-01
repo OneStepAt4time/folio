@@ -153,6 +153,7 @@ test.describe('touch controls', () => {
 test('forced colors keep keyboard focus and the selected tab visible', async ({ page }) => {
   await page.emulateMedia({ forcedColors: 'active' })
   await page.goto('./index.html')
+  await page.getByRole('heading', { name: 'Mr. Phileas Fogg' }).waitFor()
   await page.getByRole('tab', { name: 'Contents' }).press('ArrowRight')
   const selected = page.getByRole('tab', { name: 'Bookmarks', selected: true })
   await expect(selected).toBeFocused()
