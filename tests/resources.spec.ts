@@ -109,6 +109,56 @@ test('excessive blank paragraphs leave the first text readable and preserve link
   await expect(page).toHaveURL(/\/0\/4$/)
 })
 
+test('nested empty groups preserve link, bookmark and search coordinates offline', async ({ page, context }) => {
+  await context.setOffline(true)
+  // Both runs exceed 1,800 elements. In the second, no parent has over 64 children.
+  const before = '<div><span/></div>'.repeat(901)
+  const group = '<section>' + '<em><strong/></em>'.repeat(32) + '</section>'
+  const body = before + '<p><a href="#landing">Jump</a></p>' +
+    '<p>Line</p>'.repeat(100) + group.repeat(32) +
+    '<p id="landing"><span>Harbor lights</span></p>'
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(body))
+  const jump = page.getByRole('link', { name: 'Jump' })
+  const landing = page.getByText('Harbor lights', { exact: true })
+  await expect(jump).toBeInViewport()
+  await expect(page.locator('#content div')).toHaveCount(4)
+  await expect(page.locator('#content section')).toHaveCount(1)
+  await expect(landing).not.toBeInViewport()
+  await jump.click()
+  await expect(landing).toBeInViewport()
+  await expect(page).toHaveURL(/\/0\/404$/)
+  await page.locator('#bookmark').click()
+  // A fresh start without a fragment must restore the saved position itself.
+  await page.goto('about:blank')
+  await page.goto('./index.html')
+  await expect(landing).toBeInViewport()
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+
+  await page.locator('#reader').focus()
+  await page.keyboard.press('Home')
+  await expect(jump).toBeInViewport()
+  await page.locator('#search').click()
+  await page.locator('#query').fill('Harbor lights')
+  await page.locator('#results button').click()
+  await expect(landing).toBeInViewport()
+  await expect(page).toHaveURL(/\/0\/404$/)
+  await expect(page.locator('#bookmark')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('a nested anchor, label and image interrupt otherwise empty runs', async ({ page }) => {
+  const spaces = '<span><em/></span>'.repeat(100)
+  const body = '<p>Start' + spaces + '<span><em id="pin"/></span>' + spaces +
+    '<span><em title="Label"/></span>' + spaces +
+    '<span><img src="../Images/map.png" alt="Map"/></span>' + spaces + 'End</p>'
+  await page.goto('./index.html')
+  await page.locator('#file').setInputFiles(await illustrated(body))
+  await expect(page.locator('#epub-pin')).toHaveCount(1)
+  await expect(page.getByTitle('Label', { exact: true })).toHaveCount(1)
+  await expect(page.getByRole('img', { name: 'Map', exact: true })).toBeInViewport()
+  await expect(page.locator('#content p')).toHaveText('StartEnd')
+})
+
 test('excessive empty markup with anchors fails safely while normal breaks and anchors survive', async ({ page }) => {
   const anchors = Array.from({ length: 2000 }, (_, i) => '<br id="line' + String(i) + '"/>')
   await page.goto('./index.html')

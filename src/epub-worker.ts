@@ -278,12 +278,41 @@ function vectorTitle(node: XmlNode) {
   return ''
 }
 
-// Only plain spacing can be collapsed without losing text, anchors or labels.
-function spacer(node: XmlNode) {
-  if (!['br', 'p', 'div'].includes(node.tag) || Object.keys(node.attrs).length) return false
-  const child = node.children[0]
-  return !node.children.length || (node.children.length === 1 && child !== undefined && typeof child !== 'string'
-    && child.tag === 'br' && !child.children.length && !Object.keys(child.attrs).length)
+const spacing = new Set([
+  'br', 'p', 'div', 'section', 'span', 'b', 'i', 'strong', 'em', 'u', 's', 'sub', 'sup', 'small',
+])
+
+// Count plain spacing bottom-up. A single text unit, anchor, label or semantic
+// child protects its ancestors. Compact in place without rescanning subtrees.
+function compactSpacing(node: XmlNode): number {
+  const { children } = node
+  let plain = spacing.has(node.tag) && !Object.keys(node.attrs).length
+  let write = 0
+  let siblings = 0
+  let size = 0
+  let keep = 0
+  for (const child of children) {
+    const count = typeof child === 'string' ? 0 : compactSpacing(child)
+    if (count) {
+      size += count
+      // Allow 64 ordinary <p><br/></p> spacers. Keep up to four from a
+      // longer run, provided those four fit the same total node budget.
+      siblings++
+      if (siblings <= 4 && size <= 128) keep = write + 1
+      if (siblings > 64 || size > 128) {
+        write = keep
+        continue
+      }
+    } else {
+      plain = false
+      size = 0
+      siblings = 0
+      keep = write + 1
+    }
+    children[write++] = child
+  }
+  children.length = write
+  return plain ? size + 1 : 0
 }
 
 // Retain only validated semantics. Details are always expanded, so hidden
@@ -337,25 +366,14 @@ function content(node: XmlNode, path: string, localImage: (key: string) => boole
     }
   }
   const inSvg = graphic || tag === 'svg'
-  let blanks = 0
-  function finishSpacing() {
-    // Keep ordinary layout intact. Reduce very long runs to a visible break.
-    if (blanks > 64) children.length -= blanks - 4
-    blanks = 0
-  }
   for (const child of node.children) {
     if (typeof child === 'string') {
-      finishSpacing()
       if (!inSvg) children.push(child)
     } else if (!omit.has(child.tag) && child.attrs.hidden === undefined && child.attrs['aria-hidden'] !== 'true') {
       if (inSvg && !['image', 'g', 'svg'].includes(child.tag)) continue
-      const item = content(child, path, localImage, vectors, inSvg)
-      if (spacer(item)) blanks++
-      else finishSpacing()
-      children.push(item)
+      children.push(content(child, path, localImage, vectors, inSvg))
     }
   }
-  finishSpacing()
   return { tag, attrs, children }
 }
 
@@ -516,6 +534,7 @@ async function publication(archive: Archive) {
     if (drawings.length) inline = { path: item.path, drawings }
     const keys = new Map(drawings.map((node, i) => [node, `inline:${i}:${item.path}`]))
     const body = content(raw, item.path, localImage, keys)
+    compactSpacing(body)
     const inherited = { ...defaults }
     languageAttributes(first(doc, 'html')?.attrs ?? {}, inherited)
     body.attrs = { ...inherited, ...body.attrs }

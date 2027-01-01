@@ -13,7 +13,9 @@ Folio builds a portable HTML document. The browser opens publications, lays out 
 
 [Large chapter views](../src/chapter-view.ts) keep the complete source available to search while bounding the work of CSS column layout. During a cancellable tree walk the reader prefers block boundaries after 1,200 nodes or 24,000 UTF-16 units. It can split a long text node without cutting a surrogate pair. Each part remembers its original offset. Moving between parts, following anchors, searching and restoring use chapter coordinates throughout. A part number appears next to the chapter count. Continuous scrolling and browser Find operate within the mounted part. Use Folio search to find text across the book.
 
-The worker collapses runs of more than 64 adjacent, unlabelled empty paragraphs, divs or line breaks to four spacers. When a part already has 1,800 nodes without any text or image units and another node follows, the reader reports the problem instead of creating indistinguishable positions.
+The worker counts empty formatting groups from the leaves up before building the chapter DOM. A run of plain spacers can include nested wrappers. If it exceeds 64 siblings or 128 elements in total, the worker keeps up to the first four groups that fit within 128 elements. Text, images, anchors, labels and structural content such as table cells interrupt a run. The XML limits apply before this step.
+
+The reader still stops when a part already has 1,800 nodes without any text or image units and another node follows. This protects the browser from pathological markup such as thousands of distinct anchors at the same text offset.
 
 For a chapter index longer than 65,536 UTF-16 units, a temporary local worker finds matching offsets. Closing the search or replacing the query terminates it immediately. Each scan has a 30-second timeout and returns at most the remaining number of results within the 100-result limit.
 
