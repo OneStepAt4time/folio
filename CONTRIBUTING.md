@@ -17,6 +17,7 @@ Open the loopback URL printed by Vite. Choose **Open EPUB** to test a local book
 
 ```sh
 npm run lint
+npm audit --omit=dev --audit-level=high
 npm run check:package
 npm test
 ```
@@ -32,6 +33,16 @@ The suite uses a real browser because text layout, worker startup, storage and o
 | `npm run build` | Generate `dist/index.html` without starting a browser. |
 | `npm run preview` | Serve the last build on the loopback interface. |
 | `npm run screenshots` | Rebuild and capture the light and dark README images in a clean browser profile. |
+
+## Dependency maintenance
+
+The required **Offline reader** check reports production advisories on every pull request to main and on every push to main. High and critical findings fail the check. If the registry is unavailable, retry the failed run and verify the audit result before merging. Run `npm audit` separately to include development tools.
+
+Review `npm outdated` monthly and before a release. Land one tooling major per pull request. Use a clean `npm ci --ignore-scripts`, run the checks above and the full browser matrix below, and compare the size and SHA-256 of two clean builds of the same revision. Keep both the lockfile and the manifest in the review. Do not override peer conflicts.
+
+- Keep `@types/node` aligned with the minimum Node.js version. Test Node.js 26 alongside 24 before raising that minimum and updating the types.
+- Move to TypeScript 7 once the installed TypeScript ESLint packages accept it as a peer. Preserve type-aware lint checks during the migration.
+- Vite builds the reader without a direct Rollup dependency. Recheck the single-file plugin's optional peer range if a future change requires Rollup.
 
 ## Browser checks
 
