@@ -1,6 +1,6 @@
 {
   "name": "folio-epub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "engines": { "node": ">=24" },
   "repository": { "type": "git", "url": "git+https://github.com/OneStepAt4time/folio.git" },
   "homepage": "https://github.com/OneStepAt4time/folio",

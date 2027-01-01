@@ -68,7 +68,7 @@ To serve the reader to other devices, use a [dedicated HTTPS origin](docs/hostin
 | Playwright Firefox and WebKit | Local file and intercepted HTTPS smoke tests for import, navigation, images, bookmarks and reload |
 | Chromium and WebKit touch profiles | Emulated Pixel 7 and iPhone 13 layouts and touch input |
 
-Use a current browser with JavaScript, Web Workers, Web Crypto and IndexedDB. Restricted storage can allow temporary reading without durable saves. WebKit tests and phone emulation do not establish compatibility with Safari or physical phones. See [Contributing](CONTRIBUTING.md) to repeat the checks.
+Use a current browser with JavaScript, Web Workers, Web Crypto and IndexedDB. The included novel uses the browser's built-in `DecompressionStream` support for gzip. Restricted storage can allow temporary reading without durable saves. WebKit tests and phone emulation do not establish compatibility with Safari or physical phones. See [Contributing](CONTRIBUTING.md) to repeat the checks.
 
 ## Book compatibility
 
